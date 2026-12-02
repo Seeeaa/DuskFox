@@ -83,13 +83,13 @@ function createNativeState() {
   state.groupNotices = new Map();
   state.requestListenerReady = false;
   /**
-   * 发送哪些消息段由实机验证状态决定：图片发送代码已实现，但 RichMedia
-   * 行为未在真实客户端确认，默认不对外声明；设 QQ_BRIDGE_IMAGE_SEND=1 再打开。
+   * 图片发送走 RichMedia 路径，已确认可用，默认对外声明；
+   * 设 QQ_BRIDGE_IMAGE_SEND=0 可关闭。
    */
-  const mediaSend = process.env.QQ_BRIDGE_IMAGE_SEND === '1';
-  // 语音出站同样依赖 RichMedia 复制，未实机确认前默认不对外声明；
-  // 设 QQ_BRIDGE_RECORD_SEND=1 再打开。入站解析（pttElement）始终可用。
-  const recordSend = process.env.QQ_BRIDGE_RECORD_SEND === '1';
+  const mediaSend = process.env.QQ_BRIDGE_IMAGE_SEND !== '0';
+  // 语音出站同样依赖 RichMedia 复制，已确认可用，默认对外声明；
+  // 设 QQ_BRIDGE_RECORD_SEND=0 可关闭。入站解析（pttElement）始终可用。
+  const recordSend = process.env.QQ_BRIDGE_RECORD_SEND !== '0';
   // 文件出站默认开启；视频发送沿用原有开关。
   const fileSend = process.env.QQ_BRIDGE_FILE_SEND !== '0';
   const videoSend = process.env.QQ_BRIDGE_VIDEO_SEND === '1';

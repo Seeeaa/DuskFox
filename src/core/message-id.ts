@@ -53,6 +53,7 @@ export class MessageIdRegistry {
   readonly #byNative = new Map<string, number>();
   #persistTimer: NodeJS.Timeout | null = null;
   #dirty = false;
+  #lastPersistError = '';
   readonly #onExit: (() => void) | null;
 
   constructor(mode: 'hash' | 'seq' = 'hash', capacity = DEFAULT_CAPACITY, stateFile: string | null = null) {
@@ -91,6 +92,9 @@ export class MessageIdRegistry {
     if (existing !== undefined && this.#byId.has(existing)) return existing;
 
     const numericId = this.#mode === 'seq' ? ++this.#seq : this.#hashId(key);
+    if (!Number.isSafeInteger(numericId) || numericId < 1 || numericId > 0x7fffffff || this.#byId.has(numericId)) {
+      throw new Error('MESSAGE_ID_EXHAUSTED: 无法分配不重复的 int31 消息 ID');
+    }
     const entry: Entry = { nativeId, scene, peerId };
     this.#byId.set(numericId, entry);
     this.#byNative.set(key, numericId);
@@ -141,7 +145,15 @@ export class MessageIdRegistry {
       probe += 1;
       candidate = (candidate + probe) & 0x7fffffff;
       if (candidate === 0) candidate = 1;
-      if (probe > 64) break;
+      if (probe > 64) {
+        // Preserve the old probe sequence, but never return an occupied ID.
+        for (let offset = 0; offset <= this.#byId.size; offset++) {
+          candidate = (candidate + 1) & 0x7fffffff;
+          if (candidate === 0) candidate = 1;
+          if (!this.#byId.has(candidate)) return candidate;
+        }
+        throw new Error('MESSAGE_ID_EXHAUSTED: 哈希碰撞后无可用消息 ID');
+      }
     }
     return candidate;
   }
@@ -161,7 +173,8 @@ export class MessageIdRegistry {
     let parsed: unknown;
     try {
       parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.error('[message-id] RESTORE_FAILED:', error);
       return;
     }
     if (!parsed || typeof parsed !== 'object') return;
@@ -216,9 +229,12 @@ export class MessageIdRegistry {
       fs.writeFileSync(temporary, `${JSON.stringify(this.#snapshot(), null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
       fs.renameSync(temporary, target);
       this.#dirty = false;
-    } catch {
-      // An unwritable state directory is a warning we cannot log here; the
-      // in-memory window keeps working and the next change retries the write.
+      if (this.#lastPersistError) console.info('[message-id] 持久化已恢复');
+      this.#lastPersistError = '';
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      if (detail !== this.#lastPersistError) console.error('[message-id] PERSIST_FAILED:', error);
+      this.#lastPersistError = detail;
       try {
         fs.unlinkSync(temporary);
       } catch {

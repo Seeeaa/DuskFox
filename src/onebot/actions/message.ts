@@ -5,13 +5,16 @@ import { ActionError, RETCODE } from '../types.ts';
 import { formatMessage, parseMessage, toCqString } from '../segments.ts';
 import type { OutboundMessage, Scene, Segment } from '../../core/model.ts';
 import { mediaReference, parseMediaReference, type MediaKind } from '../media.ts';
+import { messageIdentityFields, prepareMessageSegments, messageTimestamp } from '../message-fields.ts';
 
 interface MessageShape {
   readonly ob11Id: number;
   readonly nativeId: string;
+  readonly nativeSeq?: string;
   readonly selfId: number;
   readonly scene: Scene;
   readonly peerId: string;
+  readonly peerName?: string;
   readonly senderId: string;
   readonly senderName?: string;
   readonly senderCard?: string;
@@ -23,23 +26,18 @@ interface MessageShape {
 
 /** The exact payload `get_msg` returns, whether from the window or the runtime. */
 function shapeMessage(input: MessageShape, context?: ActionContext): Record<string, unknown> {
-  const readable = context?.media?.decorate(input.nativeId, input.segments) || input.segments;
-  const segments = context ? readable.map(segment => segment.type === 'reply'
-    ? { ...segment, data: { ...segment.data, id: String(context.messageIds.register(String(segment.data.id || ''), input.scene, input.peerId)) } }
-    : segment) : readable;
+  const segments = prepareMessageSegments(input, context);
   return {
     // NapCat 的 get_msg 返回的是完整 message 事件形状，框架会直接把它当事件消费，
     // 只给 8 个字段会让读 post_type/self_id/sub_type 的插件拿不到值。
     post_type: 'message',
     self_id: input.selfId,
-    message_id: input.ob11Id,
-    message_seq: input.ob11Id,
-    real_id: Number(input.nativeId) || 0,
-    real_seq: input.ob11Id,
+    ...messageIdentityFields({ messageId: input.ob11Id, nativeSeq: input.nativeSeq }),
     message_type: input.scene,
     sub_type: input.scene === 'group' ? 'normal' : 'friend',
     ...(input.scene === 'group'
-      ? { group_id: Number(input.peerId) || 0 }
+      ? { group_id: Number(input.peerId) || 0, user_id: Number(input.senderId) || 0,
+        ...(input.peerName ? { group_name: input.peerName } : {}) }
       : { user_id: Number(input.peerId) || 0 }),
     sender: {
       user_id: Number(input.senderId) || 0,
@@ -47,7 +45,7 @@ function shapeMessage(input: MessageShape, context?: ActionContext): Record<stri
       ...(input.senderCard ? { card: input.senderCard } : {}),
       ...(input.senderRole ? { role: input.senderRole } : {}),
     },
-    time: input.time,
+    time: messageTimestamp(input.time, Math.floor(Date.now() / 1000)),
     font: 14,
     // 与 message 的实际序列化格式保持一致。
     message_format: input.format,
@@ -204,7 +202,9 @@ function locateMedia(params: MediaParams, kind: MediaKind, context: ActionContex
     if (explicit.kind !== kind) throw new ActionError('媒体标识类型不匹配', RETCODE.badParam);
     return mediaReference(explicit.nativeId, kind, explicit.selector);
   }
+  if (wanted.startsWith('dfm:')) throw new ActionError('媒体标识无效', RETCODE.badParam);
   let nativeId = params.message_id === undefined ? '' : context.messageIds.resolve(params.message_id)?.nativeId || '';
+  if (params.message_id !== undefined && !nativeId) throw new ActionError('message_id 未找到，不能改取其他消息的媒体', RETCODE.notFound);
   let selector = '';
   const records = context.messages.recent(500);
   const hit = records.find(item => (!nativeId || item.nativeId === nativeId) &&
@@ -378,8 +378,10 @@ export const messageActions: Array<ActionDefinition<any, any>> = [
         return shapeMessage({
           ob11Id: record.ob11Id,
           nativeId: record.nativeId,
+          nativeSeq: record.nativeSeq,
           scene: record.scene,
           peerId: record.peerId,
+          peerName: record.peerName,
           selfId: context.selfId(),
           senderId: record.senderId,
           senderName: record.senderName,
@@ -400,8 +402,8 @@ export const messageActions: Array<ActionDefinition<any, any>> = [
         if (fetched) {
           const ob11Id = params.message_id;
           context.messages.save({
-            nativeId: fetched.messageId, ob11Id,
-            scene: fetched.scene, peerId: fetched.peer.id,
+            nativeId: fetched.messageId, nativeSeq: fetched.seq, ob11Id,
+            scene: fetched.scene, peerId: fetched.peer.id, peerName: fetched.peer.name,
             senderId: fetched.sender.id, senderName: fetched.sender.name,
             senderCard: fetched.sender.card, senderRole: fetched.sender.role,
             time: fetched.time, self: fetched.self, segments: fetched.segments,
@@ -409,8 +411,10 @@ export const messageActions: Array<ActionDefinition<any, any>> = [
           return shapeMessage({
             ob11Id,
             nativeId: fetched.messageId,
+            nativeSeq: fetched.seq,
             scene: fetched.scene,
             peerId: fetched.peer.id,
+            peerName: fetched.peer.name,
             selfId: context.selfId(),
             senderId: fetched.sender.id,
             senderName: fetched.sender.name,
@@ -442,7 +446,10 @@ export const messageActions: Array<ActionDefinition<any, any>> = [
     async handle(params: { message_id?: number | string; id?: string }, context: ActionContext) {
       let nativeId = String(params.id ?? '');
       if (!nativeId && params.message_id !== undefined) {
-        nativeId = context.messageIds.resolve(Number(params.message_id))?.nativeId || String(params.message_id);
+        const value = String(params.message_id);
+        const numeric = /^[1-9]\d*$/.test(value) ? Number(value) : NaN;
+        nativeId = Number.isSafeInteger(numeric) && numeric <= 0x7fffffff
+          ? context.messageIds.resolve(numeric)?.nativeId || value : value;
       }
       if (!nativeId) throw new ActionError('需要 message_id 或合并转发段的 id', RETCODE.notFound);
       if (!context.driver.fetchForward) {

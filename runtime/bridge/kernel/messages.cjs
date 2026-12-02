@@ -260,6 +260,7 @@ class MessagesDomain {
      */
   async confirmSentMessage(peer, watermark, wantedKinds, textHint, startedAtSeconds) {
     const deadline = Date.now() + 5000;
+    let intervalMs = 200;
     while (Date.now() < deadline) {
       const list = await this.aioMessages(peer, 20);
       if (list && list.length > 0) {
@@ -287,7 +288,10 @@ class MessagesDomain {
         }
         this.ctx.state.probe.aioLatestKeys = Object.keys(list[0] || {}).slice(0, 16);
       }
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(intervalMs, remaining)));
+      intervalMs = Math.min(intervalMs * 2, 800);
     }
     return null;
   }

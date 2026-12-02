@@ -1,6 +1,6 @@
 export interface BridgeServerOptions {
   kernel: unknown;
-  logger?: { log?: (message: string) => void; error?: (message: string) => void };
+  logger?: { log?: (message: string) => void; error?: (message: string, ...details: unknown[]) => void };
   token?: string;
   qrPump?: boolean;
   autoQr?: boolean;

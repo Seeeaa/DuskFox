@@ -1,6 +1,7 @@
 'use strict';
 const { ContactsDomain } = require('./kernel/contacts.cjs');
 const { DiagnosticsDomain } = require('./kernel/diagnostics.cjs');
+const { DeviceDomain } = require('./kernel/device.cjs');
 const { ElementsDomain } = require('./kernel/elements.cjs');
 const { GroupsDomain } = require('./kernel/groups.cjs');
 const { LoginDomain } = require('./kernel/login.cjs');
@@ -27,6 +28,7 @@ class NativeKernel {
     const ctx = Object.freeze({ kernel: this, state: this.state, options });
     this.domains.contacts = new ContactsDomain(ctx);
     this.domains.diagnostics = new DiagnosticsDomain(ctx);
+    this.domains.device = new DeviceDomain(ctx);
     this.domains.elements = new ElementsDomain(ctx);
     this.domains.groups = new GroupsDomain(ctx);
     this.domains.login = new LoginDomain(ctx);
@@ -58,6 +60,17 @@ class NativeKernel {
   get downloadSegments() { return this.state.downloadSegments; }
   get passwordLoginEnabled() { return this.state.passwordLoginEnabled; }
   get pendingNative() { return this.state.pendingNative; }
+  get deviceCapabilities() { return this.domains.device.capabilities(); }
+  deviceStatus() { return this.domains.device.status(); }
+  devicePreview(mac) { return this.domains.device.preview(mac); }
+  deviceRandom() { return this.domains.device.random(); }
+  deviceSave(mac) { return this.domains.device.save(mac); }
+  deviceRemove() { return this.domains.device.remove(); }
+  deviceBackups() { return this.domains.device.backups(); }
+  deviceBackup() { return this.domains.device.backup(); }
+  deviceRestore(name) { return this.domains.device.restore(name); }
+  deviceRestart() { return this.domains.device.restart(); }
+  finishDeviceRestart() { return this.domains.device.finishRestart(); }
   outboundStatus() { return { ...this.state.timing.snapshot(), stagingCleanup: this.domains.staging.snapshot() }; }
   configureOutbound(config) {
     this.state.timing.update(config, true);

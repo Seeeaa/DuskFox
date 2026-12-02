@@ -2,12 +2,14 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { normalizeMessage as normalizeNativeMessage } from './kernel/elements.cjs';
+import { DEFAULTS as OUTBOUND_DEFAULTS } from './kernel/timing.cjs';
 import { createEventStream } from './event-stream.mjs';
 import { describeCapabilities } from './capabilities.mjs';
 import { createLoginPump } from './login-pump.mjs';
 import { createAccountRoutes } from './routes/account.mjs';
 import { createSessionRoutes } from './routes/session.mjs';
 import { createSimulatorRoutes } from './routes/simulator.mjs';
+import { createDeviceRoutes } from './routes/device.mjs';
 export { toOb11Segments } from './kernel/elements.cjs';
 
 export function createBridgeServer(options) {
@@ -22,7 +24,7 @@ export function createBridgeServer(options) {
   const login = createLoginPump(kernel, options, note, () => Date.now() < fault.haltUntil);
   const context = {
     kernel, logger, note, instance, stream, login, fault, capabilities,
-    canSend: kind => (kernel.sendSegments ?? ['text', 'image']).includes(kind),
+    canSend: kind => capabilities().capabilities.send[kind] === true,
     normalizeMessage: message => normalizeNativeMessage(message, kernel, logger),
     currentQrPayload: () => login.payload(),
     computePhase: status => login.phase(status),
@@ -30,6 +32,7 @@ export function createBridgeServer(options) {
   const routes = new Map([
     ...createSessionRoutes(context),
     ...createAccountRoutes(context),
+    ...createDeviceRoutes(context),
     ...(kernel.mode === 'sim' ? createSimulatorRoutes(context) : []),
   ]);
   routes.set('GET /api/outbound/config', async ({ send }) => {
@@ -44,12 +47,15 @@ export function createBridgeServer(options) {
 
   const server = http.createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost');
-    const send = (status, value) => {
+    const send = (status, value, afterFinish) => {
+      if (afterFinish) response.once('finish', () => {
+        Promise.resolve().then(afterFinish).catch(error => logger.error?.('[bridge] after response failed:', error));
+      });
       response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       response.end(JSON.stringify(value));
     };
     let bodyText = '';
-    const fileLimit = Number(kernel.outboundStatus?.().config?.fileMaxBytes || 50 * 1024 * 1024);
+    const fileLimit = Number(kernel.outboundStatus?.().config?.fileMaxBytes ?? OUTBOUND_DEFAULTS.fileMaxBytes);
     const maxBody = Math.max(64 * 1024 * 1024, Math.ceil(fileLimit / 3) * 4 + 1024 * 1024);
     request.on('data', chunk => {
       bodyText += String(chunk);

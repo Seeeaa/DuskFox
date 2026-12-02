@@ -23,26 +23,16 @@ import type { OnebotConfig } from '../core/config.ts';
  * inside a driver with an opaque error.
  */
 /** 消息段类型的统一键名，收发两个方向各自声明一份。 */
-export type SegmentKind =
-  | 'text'
-  | 'image'
-  | 'record'
-  | 'file'
-  | 'video'
-  | 'forward'
-  | 'at'
-  | 'reply'
-  | 'face'
-  | 'json'
-  | 'markdown';
+export type SegmentKind = keyof typeof NO_SEGMENTS;
 
 /** 某个方向上支持哪些消息段。能收不等于能发，所以每个方向各一个。 */
 export type SegmentCapabilities = Readonly<Record<SegmentKind, boolean>>;
 
 /** 能不能把某类媒体取回本地字节（get_record / get_file …）。 */
-export type DownloadCapabilities = Readonly<Record<'image' | 'record' | 'file' | 'video' | 'forward', boolean>>;
+export type DownloadCapabilities = Readonly<Record<keyof typeof NO_DOWNLOADS, boolean>>;
 
 export interface Capabilities {
+  readonly device?: DeviceCapabilities;
   readonly privateMessage: boolean;
   readonly groupMessage: boolean;
   /** 出站：这些段真的能被发出去。 */
@@ -88,7 +78,7 @@ export interface Capabilities {
 
 export type CapabilityKey = keyof Capabilities;
 
-const NO_SEGMENTS: SegmentCapabilities = {
+const NO_SEGMENTS = {
   text: false,
   image: false,
   record: false,
@@ -100,15 +90,15 @@ const NO_SEGMENTS: SegmentCapabilities = {
   face: false,
   json: false,
   markdown: false,
-};
+} as const;
 
-const NO_DOWNLOADS: DownloadCapabilities = {
+const NO_DOWNLOADS = {
   image: false,
   record: false,
   file: false,
   video: false,
   forward: false,
-};
+} as const;
 
 /** 用一串段类型构造方向能力表。 */
 /** Local mock and v1/v2 adapter only. v3 bridge reports are consumed directly. */
@@ -207,8 +197,75 @@ export interface MediaPayload {
   readonly size: number;
 }
 
+export interface DeviceCapabilities {
+  readonly read: boolean;
+  readonly write: boolean;
+  readonly restart: boolean;
+}
+
+export interface DevicePreview {
+  readonly mac: string;
+  readonly machineId: string | null;
+  /** Reference calculation, not the active QQ session GUID. */
+  readonly guid: string;
+  readonly guidBasis: 'machine-id' | 'empty-machine-id';
+}
+
+export interface DeviceStatus {
+  readonly platform: string;
+  readonly machineInfoPath: string;
+  readonly exists: boolean;
+  readonly mac: string | null;
+  readonly machineInfoError: { readonly code: string; readonly message: string } | null;
+  readonly machineId: string | null;
+  readonly machineIdSource: string;
+  readonly guid: string | null;
+  readonly guidBasis: 'machine-id' | 'empty-machine-id' | null;
+  readonly capabilities: DeviceCapabilities;
+}
+
+export interface DeviceBackup {
+  readonly name: string;
+  readonly createdAt: string;
+  readonly size: number;
+  readonly valid: boolean;
+}
+
+export interface DeviceSaved extends Omit<DevicePreview, 'machineId'> {
+  readonly changed: boolean;
+  readonly backup: string | null;
+  readonly restartRequired: boolean;
+}
+
+export interface DeviceRemoved {
+  readonly removed: boolean;
+  readonly backup: string | null;
+  readonly restartRequired: boolean;
+}
+
+export interface DeviceRestored extends Omit<DevicePreview, 'machineId'> {
+  readonly restored: true;
+  readonly backup: string | null;
+  readonly restartRequired: true;
+}
+
+/** Optional console service; device management is not a OneBot action. */
+export interface DeviceManager {
+  readonly capabilities: DeviceCapabilities;
+  status(): Promise<DeviceStatus>;
+  preview(mac: string): Promise<DevicePreview>;
+  random(): Promise<DevicePreview>;
+  save(mac: string): Promise<DeviceSaved>;
+  remove(): Promise<DeviceRemoved>;
+  backups(): Promise<{ readonly items: readonly DeviceBackup[] }>;
+  backup(): Promise<DeviceBackup>;
+  restore(name: string): Promise<DeviceRestored>;
+  restart(): Promise<{ readonly accepted: true }>;
+}
+
 /** Contract every account backend implements. */
 export interface AccountDriver {
+  readonly device?: DeviceManager;
   configureOutbound?(config: Record<string, unknown>): Promise<Record<string, unknown>>;
   outboundStatus?(): Promise<Record<string, unknown>>;
   readonly id: string;

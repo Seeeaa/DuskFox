@@ -213,6 +213,7 @@ export class OneBotService {
     const event = buildMessageEvent(message, this.#eventContext());
     this.messages.save({
       nativeId: message.messageId,
+      nativeSeq: message.seq,
       ob11Id: Number(event.message_id) || 0,
       scene: message.scene,
       peerId: message.peer.id,

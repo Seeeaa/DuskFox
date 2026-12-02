@@ -8,7 +8,7 @@ import { Emitter } from './core/emitter.ts';
 import { ensureDirectories, formatBytes, resolvePaths, type RuntimePaths } from './core/paths.ts';
 import type { DriverEvent } from './core/model.ts';
 import { createDriver } from './driver/registry.ts';
-import type { AccountDriver, DriverOptions } from './driver/types.ts';
+import type { AccountDriver, DeviceManager, DriverOptions } from './driver/types.ts';
 import { OneBotService } from './onebot/service.ts';
 import { PluginHost } from './plugins/loader.ts';
 import { Sessions, Tickets } from './webui/auth.ts';
@@ -111,6 +111,8 @@ export class Application implements WebuiContext {
   get address(): { host: string; port: number } {
     return this.#address;
   }
+
+  get device(): DeviceManager | undefined { return this.driver.device; }
 
   async start(): Promise<void> {
     if (this.#running) return;

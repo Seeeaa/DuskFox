@@ -49,14 +49,14 @@ export const systemActions: Array<ActionDefinition<any, any>> = [
     name: 'can_send_image',
     description: '是否支持发送图片',
     async handle(_params: unknown, context: ActionContext) {
-      return { yes: context.driver.capabilities.mediaImage };
+      return { yes: context.driver.capabilities.send.image };
     },
   },
   {
     name: 'can_send_record',
     description: '是否支持发送语音',
     async handle(_params: unknown, context: ActionContext) {
-      return { yes: context.driver.capabilities.mediaRecord };
+      return { yes: context.driver.capabilities.send.record };
     },
   },
   {

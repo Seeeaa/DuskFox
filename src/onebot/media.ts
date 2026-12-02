@@ -45,7 +45,13 @@ export function mediaReference(nativeId: string, kind: MediaKind, selector = '')
 export function parseMediaReference(value: string): MediaReference | null {
   if (!value.startsWith('dfm:')) return null;
   try {
-    const [nativeId, kind, selector] = JSON.parse(Buffer.from(value.slice(4), 'base64url').toString()) as unknown[];
+    const encoded = value.slice(4);
+    if (!/^[A-Za-z0-9_-]+$/.test(encoded)) return null;
+    const bytes = Buffer.from(encoded, 'base64url');
+    if (bytes.toString('base64url') !== encoded) return null;
+    const tuple: unknown = JSON.parse(bytes.toString('utf8'));
+    if (!Array.isArray(tuple) || tuple.length !== 3) return null;
+    const [nativeId, kind, selector] = tuple as unknown[];
     if (typeof nativeId !== 'string' || !nativeId || typeof kind !== 'string' || !KINDS.has(kind) || typeof selector !== 'string') return null;
     return { nativeId, kind: kind as MediaKind, selector };
   } catch { return null; }
@@ -121,7 +127,15 @@ export class MediaAccess {
       const reference = existing
         ? mediaReference(existing.nativeId, existing.kind, existing.selector)
         : mediaReference(nativeId, kind);
-      const name = String(data.file_name || data.name || data.file || kind).split(/[\\/]/).pop() || kind;
+      let name = String(data.file_name || data.name || '').split(/[\\/]/).pop() || '';
+      if (!name) {
+        const file = String(data.file || '');
+        name = file.split(/[\\/]/).pop() || kind;
+        if (this.locate(file)) {
+          try { name = decodeURIComponent(new URL(file).pathname.split('/').pop() || kind); }
+          catch { /* Keep the existing basename for a non-URL locator. */ }
+        }
+      }
       const originalUrl = String(data.qq_url || data.url || '');
       if (/^https?:\/\//i.test(originalUrl) && !this.locate(originalUrl)) data.qq_url = originalUrl;
       const url = this.url(reference, name);
@@ -189,9 +203,16 @@ export class MediaAccess {
     try {
       const media = await this.read(ref);
       const bytes = Buffer.from(media.base64, 'base64');
+      if (!bytes.length) throw new Error('MEDIA_CONTENT_EMPTY: msg=' + ref.nativeId);
+      if (media.size > 0 && media.size !== bytes.length) throw new Error('MEDIA_CONTENT_INCOMPLETE: expected=' + media.size + ' actual=' + bytes.length);
       const ext = media.name.split('.').pop()?.toLowerCase() || '';
+      // Preserve the original filename, while describing actual image bytes correctly.
+      const imageMime = bytes.subarray(0, 6).toString('ascii').match(/^GIF8[79]a$/) ? 'image/gif'
+        : bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? 'image/png'
+        : bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 ? 'image/jpeg'
+        : bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP' ? 'image/webp' : '';
       const headers: Record<string, string | number> = {
-        'content-type': MIME[ext] || 'application/octet-stream',
+        'content-type': imageMime || MIME[ext] || 'application/octet-stream',
         'content-disposition': "inline; filename*=UTF-8''" + encodeURIComponent(media.name || ref.kind),
         'accept-ranges': 'bytes',
         'cache-control': 'private, max-age=3600',
@@ -207,7 +228,7 @@ export class MediaAccess {
           start = Number(range[1]);
           if (range[2]) end = Math.min(end, Number(range[2]));
         }
-        if (start > end || start >= bytes.length) {
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= bytes.length) {
           response.writeHead(416, { 'content-range': 'bytes */' + bytes.length });
           response.end();
           return true;

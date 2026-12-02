@@ -43,6 +43,8 @@ export function describeCapabilities(kernel) {
     quickLogin: Boolean(kernel.quickLoginSupported),
     passwordLogin: Boolean(kernel.passwordLoginEnabled),
     logout: Boolean(kernel.logoutSupported),
+    device: kernel.mode === 'native' ? kernel.deviceCapabilities ?? { read: false, write: false, restart: false }
+      : { read: false, write: false, restart: false },
   };
   // Old clients retain their feature-list contract; v3 clients read capabilities.
   const features = Object.fromEntries(Object.entries(capabilities).filter(([, value]) => typeof value === 'boolean'));

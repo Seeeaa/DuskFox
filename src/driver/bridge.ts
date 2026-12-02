@@ -4,6 +4,7 @@ import { RuntimeState } from './runtime-state.ts';
 import { BridgeTransport } from './bridge/transport.ts';
 import { BridgeEvents } from './bridge/events.ts';
 import { BridgeOperations } from './bridge/operations.ts';
+import { BridgeDevice } from './bridge/device.ts';
 import { LoginCoordinator } from './login/coordinator.ts';
 import type { BridgeStatusPayload } from './bridge/contract.ts';
 
@@ -17,6 +18,7 @@ export class BridgeDriver implements AccountDriver {
   readonly #events: BridgeEvents;
   readonly #operations: BridgeOperations;
   readonly #login: LoginCoordinator;
+  readonly device: BridgeDevice;
   #statusTimer: ReturnType<typeof setInterval> | null = null;
   #eventTimer: ReturnType<typeof setInterval> | null = null;
   #outboundConfig: Record<string, unknown> | null = null;
@@ -63,6 +65,7 @@ export class BridgeDriver implements AccountDriver {
     this.#runtime = new RuntimeState(context);
     const endpoint = (options.endpoint || process.env.DUSKFOX_BRIDGE_URL || 'http://127.0.0.1:16082').replace(/\/+$/, '');
     this.#transport = new BridgeTransport(endpoint, options.token || process.env.DUSKFOX_BRIDGE_TOKEN || '');
+    this.device = new BridgeDevice(this.#runtime, this.#transport);
     this.#events = new BridgeEvents(this.#runtime, this.#transport);
     this.#operations = new BridgeOperations(this.#runtime, this.#transport, this.#events);
     this.#login = new LoginCoordinator(this.#runtime, this.#transport);

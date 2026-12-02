@@ -7,6 +7,14 @@ export declare class NativeKernel {
     wrapperObserved?: () => boolean;
     sessionProvider?: () => unknown;
     sessionAccount?: (session: unknown) => { uin: string } | undefined;
+    device?: {
+      platform?: NodeJS.Platform;
+      env?: NodeJS.ProcessEnv;
+      machineIdPath?: string;
+      fs?: typeof import('node:fs/promises');
+      exit?: (code: number) => void | Promise<void>;
+      logger?: Pick<Console, 'warn'>;
+    };
   });
   mode: string;
   readonly state: Record<string, any>;
@@ -43,6 +51,17 @@ export declare class NativeKernel {
   cacheMessage(message: any): any;
   configureOutbound(config: Record<string, unknown>): Record<string, unknown>;
   outboundStatus(): Record<string, unknown>;
+  readonly deviceCapabilities: { read: boolean; write: boolean; restart: boolean };
+  deviceStatus(): Promise<Record<string, unknown>>;
+  devicePreview(mac: string): Promise<{ mac: string; machineId: string | null; guid: string; guidBasis: 'machine-id' | 'empty-machine-id' }>;
+  deviceRandom(): ReturnType<NativeKernel['devicePreview']>;
+  deviceSave(mac: string): Promise<{ changed: boolean; mac: string; guid: string; guidBasis: 'machine-id' | 'empty-machine-id'; backup: string | null; restartRequired: boolean }>;
+  deviceRemove(): Promise<{ removed: boolean; backup: string | null; restartRequired: boolean }>;
+  deviceBackups(): Promise<{ items: Array<{ name: string; createdAt: string; size: number; valid: boolean }> }>;
+  deviceBackup(): Promise<{ name: string; createdAt: string; size: number; valid: boolean }>;
+  deviceRestore(name: string): Promise<{ restored: true; mac: string; guid: string; guidBasis: 'machine-id' | 'empty-machine-id'; backup: string | null; restartRequired: true }>;
+  deviceRestart(): Promise<{ accepted: true }>;
+  finishDeviceRestart(): void | Promise<void>;
   /** 文件/视频出站：RichMedia 复制 + 元素构造。 */
   buildFileElement(rawFile: string, rawName?: string): Promise<any>;
   buildVideoElement(rawFile: string, rawName?: string, duration?: number): Promise<any>;

@@ -366,8 +366,9 @@ export class ConfigStore {
   saveOnebot(raw: unknown): ConfigChange {
     const previous = this.#onebot;
     const merged = raw && typeof raw === 'object' ? { ...this.#onebot, ...(raw as Record<string, unknown>) } : raw;
-    this.#onebot = normalise(OnebotConfigSchema, merged);
-    writeJsonAtomic(this.fileOf('onebot'), this.#onebot);
+    const next = normalise(OnebotConfigSchema, merged);
+    writeJsonAtomic(this.fileOf('onebot'), next);
+    this.#onebot = next;
     const change: ConfigChange = {
       section: 'onebot',
       changedConnections: [],
@@ -398,8 +399,8 @@ export class ConfigStore {
       }
       for (const removed of before.keys()) changed.add(`${kind}/${removed}`);
     }
+    writeJsonAtomic(this.fileOf('network'), next);
     this.#network = next;
-    writeJsonAtomic(this.fileOf('network'), this.#network);
     const change: ConfigChange = {
       section: 'network',
       changedConnections: [...changed],
@@ -414,8 +415,9 @@ export class ConfigStore {
   rotateToken(next?: string): string {
     const token = next?.trim() || createToken();
     if (token.length < 8) throw new ConfigError('令牌至少需要 8 个字符');
-    this.#webui = { ...this.#webui, token };
-    this.save('webui');
+    const updated = { ...this.#webui, token };
+    writeJsonAtomic(this.fileOf('webui'), updated);
+    this.#webui = updated;
     this.#logger.warn('config', '控制台令牌已更新');
     return token;
   }
@@ -439,11 +441,10 @@ export class ConfigStore {
   }
 
   /**
-   * Overwrite sections from an imported snapshot, atomically.
+   * Validate an imported snapshot, then atomically replace each section file.
    *
-   * Every section is validated in memory first; files are written before any
-   * in-memory state changes, so a bad import can never leave half the instance
-   * on new settings and half on old ones (regression test covers this).
+   * In-memory state changes only after all writes. This is not a multi-file
+   * disk transaction: an IO failure after one rename can leave partial disk changes.
    */
   importAll(data: unknown): ConfigChange[] {
     if (typeof data !== 'object' || data === null) throw new ConfigError('导入内容必须是对象');
@@ -482,19 +483,21 @@ export class ConfigStore {
   reset(to: 'onebot' | 'network' | 'outbound' | 'all' = 'all'): ConfigChange[] {
     const changes: ConfigChange[] = [];
     if (to === 'outbound' || to === 'all') {
+      writeJsonAtomic(this.fileOf('outbound'), {});
       this.#outbound = {};
-      this.save('outbound');
       changes.push({ section: 'outbound', changedConnections: [], fullReload: false });
     }
     if (to === 'onebot' || to === 'all') {
-      this.#onebot = normalise(OnebotConfigSchema, {});
-      this.save('onebot');
+      const next = normalise(OnebotConfigSchema, {});
+      writeJsonAtomic(this.fileOf('onebot'), next);
+      this.#onebot = next;
       changes.push({ section: 'onebot', changedConnections: [], fullReload: true });
     }
     if (to === 'network' || to === 'all') {
-      this.#network = normalise(NetworkConfigSchema, defaultNetwork());
-      for (const kind of NETWORK_KINDS) assignIds(this.#network[kind] as { id: string }[], kind);
-      this.save('network');
+      const next = normalise(NetworkConfigSchema, defaultNetwork());
+      for (const kind of NETWORK_KINDS) assignIds(next[kind] as { id: string }[], kind);
+      writeJsonAtomic(this.fileOf('network'), next);
+      this.#network = next;
       changes.push({ section: 'network', changedConnections: [], fullReload: true });
     }
     this.#logger.warn('config', `配置已恢复默认：${to}`);

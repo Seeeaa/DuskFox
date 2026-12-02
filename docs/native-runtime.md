@@ -140,3 +140,10 @@ DISPLAY=:99 /opt/QQ/qq --no-sandbox &
 - 电脑上的 QQ 是大号，不用于任何测试。
 - 第 3 节的实测还没做：服务器 SSH 会立即断开、16082 端口无响应、本机也没有桥接环境（见
   `docs/feature-gap.md`）。所以“摆脱 noVNC”目前只有方案、代码和测试，真实 QQ 还没验收。
+
+## 6. Linux 设备标识接口
+
+新增设备管理门面与 `/api/device` 路由，完整字段和错误见 [device-api.md](device-api.md)。只读能力属于 Linux 原生内核；`QQ_BRIDGE_DEVICE_WRITE=1` 启用磁盘修改，`QQ_BRIDGE_SUPERVISED=1` 独立启用响应完成后的 QQ 主进程重启。两项默认关闭。
+
+保存不会自动重启或退出账号；GUID 为本机 machine-id 与磁盘 MAC 的参考计算值。尚未进行真实 QQ 生效验证。
+

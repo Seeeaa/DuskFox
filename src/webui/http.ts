@@ -21,11 +21,13 @@ const MAX_BODY = 2 * 1024 * 1024;
 
 export class HttpError extends Error {
   readonly statusCode: number;
+  readonly code?: string;
 
-  constructor(statusCode: number, message: string) {
+  constructor(statusCode: number, message: string, code?: string) {
     super(message);
     this.statusCode = statusCode;
     this.name = 'HttpError';
+    this.code = code;
   }
 }
 
@@ -145,7 +147,7 @@ export class Router {
           return true;
         }
         if (error instanceof HttpError) {
-          sendJson(res, error.statusCode, { ok: false, error: error.message });
+          sendJson(res, error.statusCode, { ok: false, error: error.message, ...(error.code ? { code: error.code } : {}) });
           return true;
         }
         sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) });

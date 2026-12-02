@@ -1,7 +1,7 @@
 import type { Logger } from '../core/logger.ts';
 import type { ConfigStore } from '../core/config.ts';
 import type { RuntimePaths } from '../core/paths.ts';
-import type { AccountDriver } from '../driver/types.ts';
+import type { AccountDriver, DeviceManager } from '../driver/types.ts';
 import type { AccountStatus } from '../core/model.ts';
 import type { ConnectionInfo } from '../onebot/network/base.ts';
 import type { LoadedPlugin } from '../plugins/loader.ts';
@@ -113,6 +113,7 @@ export interface WebuiContext {
   readonly version: string;
   readonly startedAt: number;
   readonly driver: AccountDriver;
+  readonly device?: DeviceManager;
   readonly service: OneBotService;
   readonly sessions: Sessions;
   readonly tickets: Tickets;

@@ -5,6 +5,8 @@ export interface StoredMessage {
   readonly seq: number;
   /** Driver native id (recall uses this). */
   readonly nativeId: string;
+  /** QQ native sequence; independent of this store's insertion-order seq. */
+  readonly nativeSeq?: string;
   /** OneBot id handed to bot frameworks. */
   readonly ob11Id: number;
   readonly scene: Scene;
@@ -47,6 +49,8 @@ export class MessageStore {
 
   save(input: Omit<StoredMessage, 'seq'>): StoredMessage {
     const record: StoredMessage = { ...input, seq: ++this.#seq };
+    const previous = this.#order.indexOf(record.ob11Id);
+    if (previous >= 0) this.#order.splice(previous, 1);
     this.#byOb11.set(record.ob11Id, record);
     this.#order.push(record.ob11Id);
     while (this.#order.length > this.#capacity) {
