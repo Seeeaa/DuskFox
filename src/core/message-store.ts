@@ -19,6 +19,8 @@ export interface StoredMessage {
   /** Epoch seconds. */
   readonly time: number;
   readonly self: boolean;
+  /** QQ account that owned the message; a switch clears the window. */
+  readonly account: string;
   readonly segments: readonly Segment[];
 }
 
@@ -34,10 +36,11 @@ const DEFAULT_CAPACITY = 500;
  * message-id registry (same window, same eviction story).
  */
 export class MessageStore {
-  readonly #capacity: number;
+  #capacity: number;
   readonly #byOb11 = new Map<number, StoredMessage>();
   readonly #order: number[] = [];
   #seq = 0;
+  #account = '';
 
   constructor(capacity = DEFAULT_CAPACITY) {
     this.#capacity = capacity;
@@ -47,21 +50,50 @@ export class MessageStore {
     return this.#byOb11.size;
   }
 
+  get capacity(): number {
+    return this.#capacity;
+  }
+
+  get account(): string {
+    return this.#account;
+  }
+
+  setCapacity(next: number): void {
+    if (!Number.isSafeInteger(next) || next < 1) throw new Error('消息保留窗口必须是正整数');
+    this.#capacity = next;
+    this.#trim();
+  }
+
+  /** A real account switch invalidates every stored record. */
+  setAccount(next: string): void {
+    const account = String(next || '').trim();
+    if (!account || account === this.#account) return;
+    if (this.#account) this.clear();
+    this.#account = account;
+  }
+
   save(input: Omit<StoredMessage, 'seq'>): StoredMessage {
     const record: StoredMessage = { ...input, seq: ++this.#seq };
     const previous = this.#order.indexOf(record.ob11Id);
     if (previous >= 0) this.#order.splice(previous, 1);
     this.#byOb11.set(record.ob11Id, record);
     this.#order.push(record.ob11Id);
+    this.#trim();
+    return record;
+  }
+
+  #trim(): void {
     while (this.#order.length > this.#capacity) {
       const oldest = this.#order.shift();
       if (oldest !== undefined) this.#byOb11.delete(oldest);
     }
-    return record;
   }
 
   get(ob11Id: number): StoredMessage | undefined {
-    return this.#byOb11.get(ob11Id);
+    const record = this.#byOb11.get(ob11Id);
+    if (!record) return undefined;
+    if (this.#account && record.account && record.account !== this.#account) return undefined;
+    return record;
   }
 
   recent(limit = 20): StoredMessage[] {
@@ -70,7 +102,8 @@ export class MessageStore {
       .slice(-count)
       .reverse()
       .map((id) => this.#byOb11.get(id))
-      .filter((record): record is StoredMessage => record !== undefined);
+      .filter((record): record is StoredMessage =>
+        record !== undefined && (!this.#account || !record.account || record.account === this.#account));
   }
 
   clear(): void {

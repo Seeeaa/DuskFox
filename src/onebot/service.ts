@@ -45,7 +45,7 @@ export class OneBotService {
   readonly registry: ActionRegistry;
   readonly messageIds: MessageIdRegistry;
   /** Recent messages, backing `get_msg`. */
-  readonly messages = new MessageStore();
+  readonly messages: MessageStore;
   readonly media: MediaAccess;
   readonly #logger: Logger;
   readonly #config: ConfigStore;
@@ -60,6 +60,8 @@ export class OneBotService {
   #heartbeat: NodeJS.Timeout | null = null;
   #online = false;
   #selfId = 0;
+  /** Last account that actually owned the caches; retained while offline. */
+  #accountUin = '';
   #running = false;
   #outboundSync: Promise<Record<string, unknown>> | null = null;
 
@@ -102,9 +104,11 @@ export class OneBotService {
     this.#version = options.version;
     this.media = new MediaAccess(options.config, options.driver, options.logger);
     this.registry = createActionRegistry(options.logger);
+    // 两个窗口可以不同，但都从配置读取，逐出行为相同。
+    this.messages = new MessageStore(options.config.onebot.messageStoreWindow);
     this.messageIds = new MessageIdRegistry(
       options.config.onebot.messageIdMode,
-      undefined,
+      options.config.onebot.messageIdWindow,
       options.stateFile ?? null,
     );
     this.#manager = this.#createManager();
@@ -195,6 +199,8 @@ export class OneBotService {
     }
     if (change.section === 'onebot') {
       this.messageIds.mode = this.#config.onebot.messageIdMode;
+      this.messageIds.setCapacity(this.#config.onebot.messageIdWindow);
+      this.messages.setCapacity(this.#config.onebot.messageStoreWindow);
       this.#scheduleHeartbeat();
     }
   }
@@ -212,6 +218,7 @@ export class OneBotService {
     else this.#logger.info('onebot', describeMessage(message));
     const event = buildMessageEvent(message, this.#eventContext());
     this.messages.save({
+      account: String(this.#accountUin || this.#selfId || ''),
       nativeId: message.messageId,
       nativeSeq: message.seq,
       ob11Id: Number(event.message_id) || 0,
@@ -289,8 +296,18 @@ export class OneBotService {
   /** Update cached account state after the driver reports it. */
   updateAccount(status: { online: boolean; uin: string }): void {
     const nextOnline = status.online;
-    const nextId = Number(status.uin) || 0;
+    const nextUin = String(status.uin || '');
+    const nextId = Number(nextUin) || 0;
     const changed = nextOnline !== this.#online;
+    // 只有“真实换号”才清缓存：短暂离线（uin 为空）和同号重绑都保留引用/媒体。
+    if (nextUin && nextUin !== this.#accountUin) {
+      const switching = Boolean(this.#accountUin);
+      this.#accountUin = nextUin;
+      this.messageIds.setAccount(nextUin);
+      this.messages.setAccount(nextUin);
+      this.media.setAccount(nextUin);
+      if (switching) this.#logger.info('onebot', `账号切换为 ${nextUin}：旧账号的消息/媒体映射已隔离`);
+    }
     this.#online = nextOnline;
     this.#selfId = nextId;
     if (changed) {
@@ -309,6 +326,7 @@ export class OneBotService {
       logger: this.#logger,
       config: () => this.#config.onebot,
       selfId: () => this.#selfId,
+      account: () => this.#accountUin,
       online: () => this.#online,
       dispatch: (action, params, echo, transport) => this.dispatch(action, params, echo, transport),
       lifecycle: (subtype) =>
@@ -346,6 +364,7 @@ export class OneBotService {
       media: this.media,
       stats: this.#stats,
       selfId: () => this.#selfId,
+      account: () => this.#accountUin,
       online: () => this.#online,
       status: () => this.#driver.status(),
       startedAt: this.#startedAt,

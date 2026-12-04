@@ -1,13 +1,16 @@
+import { SEND_BUDGET } from '../../core/model.ts';
 import type { RuntimeState } from '../runtime-state.ts';
-import type { BridgeTransport } from './transport.ts';
+import { BridgeHttpError, type BridgeTransport } from './transport.ts';
+import { DriverError, DRIVER_CODES } from '../errors.ts';
 import type { Friend, Group, GroupMember, InboundMessage, OutboundMessage, ProcessInfo, StrangerInfo } from '../../core/model.ts';
 import type { MediaPayload, SendResult } from '../types.ts';
 import type { BridgeStatusPayload } from './contract.ts';
+import { describeSendCompatibility } from './contract.ts';
 import type { BridgeEvents } from './events.ts';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Segment } from '../../core/model.ts';
+import type { Segment, SendRequestContext } from '../../core/model.ts';
 
 /** Only called for outbound actions; receive/get_msg/forward expansion never materialise media. */
 async function outboundSegments(segments: readonly Segment[], limit: number): Promise<Segment[]> {
@@ -55,78 +58,121 @@ export class BridgeOperations {
     this.transport = transport;
     this.events = events;
   }
+  createSendContext(deadline: number): SendRequestContext {
+    return { deadline: Math.min(deadline, Date.now() + SEND_BUDGET.requestMs),
+      account: this.state.accountOwner || this.state.status.uin,
+      generation: this.state.accountGeneration, nativeGeneration: this.state.nativeAccountGeneration, instance: this.state.instance,
+      handedOff: false, cancelled: false };
+  }
+
+  #assertSend(request: SendRequestContext, confirmed = false): void {
+    const uncertain = request.handedOff;
+    if (!confirmed && (request.cancelled || Date.now() >= request.deadline)) {
+      throw new DriverError(uncertain ? DRIVER_CODES.SEND_RESULT_UNKNOWN : DRIVER_CODES.SEND_NOT_SUBMITTED,
+        uncertain ? '发送请求已过期，无法确认提交结果；请勿自动重试' : '发送请求已过期，消息未提交',
+        { retryable: !uncertain });
+    }
+    if (!request.account || request.account !== this.state.accountOwner ||
+        (request.generation !== undefined && request.generation !== this.state.accountGeneration) ||
+        (request.instance && request.instance !== this.state.instance)) {
+      throw new DriverError(confirmed ? DRIVER_CODES.ACCOUNT_SWITCHED : uncertain ? DRIVER_CODES.SEND_RESULT_UNKNOWN : DRIVER_CODES.ACCOUNT_SWITCHED,
+        confirmed ? '原账号已确认发送，但账号或运行时已变化，不能登记到当前账号'
+          : uncertain ? '提交后账号或运行时已变化，发送结果未知' : '请求所属账号或运行时已变化，消息未提交',
+        { details: { submission: confirmed ? 'confirmed' : uncertain ? 'unknown' : 'not_submitted' } });
+    }
+    const compatibility = describeSendCompatibility(this.state.caps);
+    if (!confirmed && compatibility.state !== 'compatible') {
+      throw new DriverError(DRIVER_CODES.UNSUPPORTED, compatibility.reason, { details: { submission: 'not_submitted' } });
+    }
+    if (!confirmed && !this.state.status.online) {
+      throw new DriverError(uncertain ? DRIVER_CODES.SEND_RESULT_UNKNOWN : DRIVER_CODES.MESSAGE_SERVICE_UNAVAILABLE,
+        uncertain ? '提交后消息服务不可达，发送结果未知' : '消息服务尚未就绪，消息未提交');
+    }
+  }
+
   async sendMessage(message: OutboundMessage): Promise<SendResult> {
-    const key = message.scene + ':' + message.peerId;
-    const entered = Date.now();
+    const request = message.request ?? this.createSendContext(Date.now() + SEND_BUDGET.requestMs);
+    this.#assertSend(request);
+    const key = request.account + ':' + request.generation + ':' + message.scene + ':' + message.peerId;
     const previous = this.#sendTails.get(key) || Promise.resolve();
+    let timer: NodeJS.Timeout;
     const job = previous.catch(() => {}).then(() => {
-      if (Date.now() - entered > 120000) throw new Error('OUTBOUND_QUEUE_EXPIRED: Fox 出站排队超过 120 秒');
-      return this.#sendNow(message);
+      clearTimeout(timer);
+      this.#assertSend(request);
+      return this.#sendNow(message, request);
+    });
+    // Expiry rejects the caller promptly; the original tail stays in place so
+    // later requests cannot overtake the still-running previous request.
+    const expired = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        request.cancelled = true;
+        reject(new DriverError(DRIVER_CODES.QUEUE_EXPIRED, 'Fox 出站排队已过期，消息未提交', { retryable: true }));
+      }, Math.max(1, Math.min(SEND_BUDGET.queueMs, request.deadline - Date.now())));
+      timer.unref?.();
     });
     const tail = job.then(() => {}, () => {});
     this.#sendTails.set(key, tail);
     void tail.finally(() => { if (this.#sendTails.get(key) === tail) this.#sendTails.delete(key); });
-    return job;
+    return Promise.race([job, expired]).finally(() => clearTimeout(timer));
   }
 
-  async #sendNow(message: OutboundMessage): Promise<SendResult> {
-    const text = message.segments.map((segment) => (segment.type === 'text' ? String(segment.data.text ?? '') : '')).join('');
-    const plain = message.segments.every((segment) => segment.type === 'text');
-    if (!text.trim() && plain)
-      throw new Error('消息内容为空');
-    // Contract v2 accepts any segment list; v1 only understands private text.
+  async #prepare(message: OutboundMessage, request: SendRequestContext): Promise<Segment[]> {
+    this.#assertSend(request);
+    let timer: NodeJS.Timeout;
+    const expired = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        request.cancelled = true;
+        reject(new DriverError(DRIVER_CODES.SEND_NOT_SUBMITTED, '本地素材处理超时，消息未提交', { retryable: true }));
+      }, Math.max(1, Math.min(SEND_BUDGET.prepareMs, request.deadline - Date.now())));
+      timer.unref?.();
+    });
+    try {
+      const segments = await Promise.race([outboundSegments(message.segments, this.#fileMaxBytes), expired]);
+      this.#assertSend(request);
+      return segments;
+    } finally { clearTimeout(timer!); }
+  }
+
+  async #sendNow(message: OutboundMessage, request: SendRequestContext): Promise<SendResult> {
+    this.#assertSend(request);
+    const text = message.segments.map(segment => segment.type === 'text' ? String(segment.data.text ?? '') : '').join('');
+    const plain = message.segments.every(segment => segment.type === 'text');
+    if (!text.trim() && plain) throw new DriverError(DRIVER_CODES.BAD_REQUEST, '消息内容为空');
     if (this.state.contract >= 2 || this.state.caps.groupMessage || !plain || message.scene === 'group') {
       try {
-        const sent = await this.transport.request<{
-          message_id?: string | number;
-          unknown?: boolean;
-          error?: string;
-        }>('/api/send', 'POST', {
-          scene: message.scene,
-          peer_id: message.peerId,
-          segments: await outboundSegments(message.segments, this.#fileMaxBytes),
-          ...(message.replyTo ? { reply_to: message.replyTo } : {}),
-        });
-        if (sent?.message_id !== undefined)
-          return { messageId: String(sent.message_id) };
-        // 202 + unknown：消息可能已送达但拿不到回执。必须让上层知道"结果未知"，
-        // 否则框架会把失败当可重试，造成重复发送。
-        if (sent?.unknown) {
-          throw new Error('SEND_RESULT_UNKNOWN: ' + String(sent.error ?? '消息可能已送达但未确认回执'));
+        const segments = await this.#prepare(message, request);
+        const sent = await this.transport.request<{ message_id?: string | number; unknown?: boolean; error?: string }>(
+          '/api/send', 'POST', { scene: message.scene, peer_id: message.peerId, segments,
+            ...(message.replyTo ? { reply_to: message.replyTo } : {}) }, request);
+        if (sent?.unknown || sent?.message_id === undefined) {
+          throw new DriverError(DRIVER_CODES.SEND_RESULT_UNKNOWN,
+            String(sent?.error || 'bridge 未提供可信发送回执，结果未知；请勿自动重试'));
         }
-        throw new Error('桥接服务未返回 message_id');
-      }
-      catch (error) {
-        const detail = error instanceof Error ? error.message : String(error);
-        if (!detail.includes('HTTP 404'))
-          throw error;
-        // Fall through to the legacy route for text-only private messages.
-        if (message.scene !== 'private' || !plain)
-          throw error;
+        this.#assertSend(request, true);
+        return { messageId: String(sent.message_id) };
+      } catch (error) {
+        if (!(error instanceof BridgeHttpError) || error.statusCode !== 404 || message.scene !== 'private' || !plain) throw error;
+        // Explicit rejection of the unavailable route is the only legacy fallback.
+        request.handedOff = false;
       }
     }
-    if (message.scene !== 'private')
-      throw new Error('桥接驱动仅支持私聊消息（当前运行时未提供群发送）');
-    if (!plain)
-      throw new Error('桥接驱动仅支持纯文本消息（当前运行时未提供媒体发送）');
-    const sent = await this.transport.request<{
-      message_id?: string | number;
-    }>('/api/send-private', 'POST', {
-      user_id: Number(message.peerId),
-      message: text,
-    });
-    if (sent?.message_id === undefined)
-      throw new Error('桥接服务未返回 message_id');
+    this.#assertSend(request);
+    if (message.scene !== 'private' || !plain) throw new DriverError(DRIVER_CODES.UNSUPPORTED, '旧运行时只支持私聊文本发送');
+    const sent = await this.transport.request<{ message_id?: string | number; unknown?: boolean; error?: string }>(
+      '/api/send-private', 'POST', { user_id: Number(message.peerId), message: text }, request);
+    if (sent?.unknown || sent?.message_id === undefined) throw new DriverError(DRIVER_CODES.SEND_RESULT_UNKNOWN,
+      String(sent?.error || 'bridge 未提供可信发送回执，结果未知；请勿自动重试'));
+    this.#assertSend(request, true);
     return { messageId: String(sent.message_id) };
   }
   async recall(messageId: string): Promise<void> {
     if (!this.state.caps.recall)
-      throw new Error('桥接驱动未提供撤回能力');
+      throw new DriverError(DRIVER_CODES.UNSUPPORTED, '桥接驱动未提供撤回能力');
     await this.transport.request('/api/recall', 'POST', { message_id: messageId });
   }
   async friendList(): Promise<Friend[]> {
     if (!this.state.caps.friendList)
-      throw new Error('桥接驱动未提供好友列表接口');
+      throw new DriverError(DRIVER_CODES.UNSUPPORTED, '桥接驱动未提供好友列表接口');
     const payload = await this.transport.request<{
       items?: Array<Record<string, unknown>>;
     }>('/api/friends');
@@ -138,7 +184,7 @@ export class BridgeOperations {
   }
   async groupList(): Promise<Group[]> {
     if (!this.state.caps.groupList)
-      throw new Error('桥接驱动未提供群列表接口');
+      throw new DriverError(DRIVER_CODES.UNSUPPORTED, '桥接驱动未提供群列表接口');
     const payload = await this.transport.request<{
       items?: Array<Record<string, unknown>>;
     }>('/api/groups');
@@ -151,7 +197,7 @@ export class BridgeOperations {
   }
   async strangerInfo(userId: string): Promise<StrangerInfo> {
     if (!this.state.caps.strangerInfo)
-      throw new Error('桥接驱动未提供陌生人信息接口');
+      throw new DriverError(DRIVER_CODES.UNSUPPORTED, '桥接驱动未提供陌生人信息接口');
     const payload = await this.transport.request<Record<string, unknown>>(`/api/stranger?user_id=${encodeURIComponent(userId)}`);
     return {
       id: String(payload.user_id ?? userId),
@@ -162,13 +208,13 @@ export class BridgeOperations {
   }
   async groupMemberInfo(groupId: string, userId: string): Promise<GroupMember> {
     if (!this.state.caps.groupMemberInfo)
-      throw new Error('桥接驱动未提供群成员接口');
+      throw new DriverError(DRIVER_CODES.UNSUPPORTED, '桥接驱动未提供群成员接口');
     const payload = await this.transport.request<Record<string, unknown>>(`/api/group-member?group_id=${encodeURIComponent(groupId)}&user_id=${encodeURIComponent(userId)}`);
     return toMember(payload, groupId, userId);
   }
   async groupMemberList(groupId: string): Promise<GroupMember[]> {
     if (!this.state.caps.groupMemberList)
-      throw new Error('桥接驱动未提供群成员列表接口');
+      throw new DriverError(DRIVER_CODES.UNSUPPORTED, '桥接驱动未提供群成员列表接口');
     const payload = await this.transport.request<{
       items?: Array<Record<string, unknown>>;
     }>(`/api/group-members?group_id=${encodeURIComponent(groupId)}`);
@@ -181,7 +227,7 @@ export class BridgeOperations {
     readonly subType?: string;
   }): Promise<void> {
     if (!this.state.caps.requestHandle)
-      throw new Error('桥接驱动未提供请求处理能力');
+      throw new DriverError(DRIVER_CODES.UNSUPPORTED, '桥接驱动未提供请求处理能力');
     await this.transport.request('/api/request', 'POST', {
       flag: input.flag,
       approve: input.approve,
@@ -216,8 +262,7 @@ export class BridgeOperations {
       return this.events.toMessage({ ...data, post_type: String(data.post_type ?? 'message') }, true);
     }
     catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (message.includes('HTTP 404'))
+      if (error instanceof BridgeHttpError && error.statusCode === 404)
         return null;
       throw error;
     }
@@ -242,11 +287,11 @@ export class BridgeOperations {
       return { base64, name: String(data.name ?? ''), size: Number(data.size ?? 0) };
     }
     catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      // 409 = 消息在、字节还没落盘，可重试；用专用标记让动作层报 1405 而不是"消息不存在"。
-      if (message.includes('HTTP 409'))
-        throw new Error('MEDIA_NOT_READY: ' + message);
-      if (message.includes('HTTP 404'))
+      // 409 = 消息在、字节还没落盘，可重试；用稳定 code 让动作层报 1405 而不是“消息不存在”。
+      if (error instanceof BridgeHttpError && error.statusCode === 409) {
+        throw new DriverError(DRIVER_CODES.MEDIA_NOT_READY, error.message, { statusCode: 409, cause: error });
+      }
+      if (error instanceof BridgeHttpError && error.statusCode === 404)
         return null;
       throw error;
     }
@@ -269,8 +314,7 @@ export class BridgeOperations {
       return data.content;
     }
     catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (message.includes('HTTP 404'))
+      if (error instanceof BridgeHttpError && error.statusCode === 404)
         return null;
       throw error;
     }

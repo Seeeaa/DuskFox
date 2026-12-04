@@ -1,6 +1,7 @@
 'use strict';
 /** Explicit domain instance. Shared data lives in ctx.state; cross-domain calls use ctx.kernel. */
 const { clearLogoutMarker, clearLoginAt } = require('./meta.cjs');
+const { CODES } = require('./errors.cjs');
 
 class SessionDomain {
   constructor(ctx) {
@@ -60,6 +61,44 @@ class SessionDomain {
   invalidateBinding() {
     this.ctx.state.messageBinding = null;
     this.ctx.state.msgService = null;
+  }
+
+  /**
+   * 真实换号：只清本账号派生的缓存与索引，保留账号/登录/暂存台账。
+   * 短暂掉线或同号重绑不调用这里，可继续使用已有引用与媒体记录。
+   */
+  adoptAccount(uin) {
+    const account = String(uin || '');
+    if (!account || account === this.ctx.state.accountOwner) return;
+    if (this.ctx.state.accountOwner) this.resetAccountData();
+    this.ctx.state.accountOwner = account;
+  }
+
+  resetAccountData() {
+    const state = this.ctx.state;
+    state.accountGeneration++;
+    for (const map of [state.nativeMessages, state.peerByMsgId, state.metaByMsgId,
+      state.replySources, state.forwardOwners, state.mediaPaths]) map.clear();
+    for (const waiters of state.mediaWaiters.values()) {
+      for (const waiter of waiters) {
+        try { waiter.reject?.(new Error(CODES.ACCOUNT_SWITCHED + ': 账号已切换，媒体等待已取消')); } catch (error) { /* 忽略单个等待者 */ }
+      }
+    }
+    state.mediaWaiters.clear();
+    state.recentNative.length = 0;
+    state.uinByUid.clear();
+    state.nickByUin.clear();
+    state.uidByGroupKey.clear();
+    state.uidByUin.clear();
+    state.groupsSeen.clear();
+    state.memberListCache.clear();
+    state.memberWarmAt.clear();
+    state.groupListCache = null;
+    state.friendRequests.clear();
+    state.groupNotices.clear();
+    if (state.metaTimer) clearTimeout(state.metaTimer);
+    state.metaTimer = null;
+    state.probe.accountSwitches = (state.probe.accountSwitches || 0) + 1;
   }
 
   invalidateSession() {
@@ -123,11 +162,15 @@ class SessionDomain {
       const sessionChanged = this.ctx.state.session !== null && this.ctx.state.session !== session;
       if (newAccount) {
         this.ctx.state.sessionAccount = account;
+        this.adoptAccount(account.uin);
         if (this.ctx.state.uin !== account.uin || !this.authorized) {
           this.ctx.state.uin = account.uin;
           this.ctx.state.nick = '';
           this.ctx.state.loginAt = 0;
         }
+        this.ctx.state.accountOwner = String(account.uin || '');
+        // 元数据按账号加载；换号时上面已经清掉旧条目。
+        this.ctx.kernel.loadMetaCache(account.uin);
         this.ctx.state.loginSucceeded = true;
         this.ctx.state.invalidatedSession = null;
         if (this.ctx.state.loggedOut) {

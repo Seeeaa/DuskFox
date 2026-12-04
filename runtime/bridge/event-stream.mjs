@@ -5,13 +5,16 @@ export function createEventStream(kernel, logger, note, capacity = 8192) {
   let cursor = 0;
   let eventChain = Promise.resolve();
   const normalize = (native) => normalizeMessage(native, kernel, logger);
-  async function noteEvents(native) {
+  async function noteEvents(native, account, generation) {
+    const current = () => String(kernel.uin || '') === account && Number(kernel.state?.accountGeneration || 0) === generation;
+    if (!current()) return;
     // The kernel pushes either a fully formed message or a notice.
     if (native.type === 'message') {
       // @ 段要数字 QQ 号；先把群成员表预热好，否则新群第一条 @ 会退化成 uid。
       if (typeof kernel.warmGroup === 'function') {
         await kernel.warmGroup(native.native).catch(() => { });
       }
+      if (!current()) return;
       const normalized = normalize(native.native);
       // 群号解析不到时不要产出 group_id=0 的坏事件（AstrBot 会拿它回发并失败）。
       if (normalized.post_type === 'message' && normalized.message_type === 'group' && !normalized.group_id) {
@@ -89,7 +92,9 @@ export function createEventStream(kernel, logger, note, capacity = 8192) {
     },
     ingest(event) {
       if (!['message', 'notice', 'request'].includes(event?.type)) return;
-      eventChain = eventChain.then(() => noteEvents(event)).catch(error => logger.error?.('[bridge] event failed: ' + (error.stack || error)));
+      const account = String(kernel.uin || '');
+      const generation = Number(kernel.state?.accountGeneration || 0);
+      eventChain = eventChain.then(() => noteEvents(event, account, generation)).catch(error => logger.error?.('[bridge] event failed: ' + (error.stack || error)));
       return eventChain;
     },
   };

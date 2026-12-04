@@ -1,5 +1,101 @@
 'use strict';
 const { randomInt } = require('node:crypto');
+const { CODES, BridgeError, isTimeout } = require('./errors.cjs');
+const { withTimeout } = require('./shared.cjs');
+
+/**
+ * One outbound budget, from the HTTP request to the reply.
+ *
+ *   queue 20s + operation 100s = 120s  <  transport 125s  <  action 130s
+ *
+ * The bridge must finish first so Fox receives a classified answer instead of
+ * aborting the socket and guessing. Inside `operationMs`, upload / submit /
+ * confirm share the remaining time; confirm keeps its reserve.
+ */
+const SEND_CONTRACT = Object.freeze({ version: 1, deadline: true, account_provenance: true, error_semantics: true });
+/** Mirror of src/core/model.ts; checked by phase1-send-contract.test.ts. */
+const SEND_BUDGET = Object.freeze({
+  totalMs: 120_000,
+  queueWaitMs: 20_000,
+  operationMs: 100_000,
+  uploadMs: 52_000,
+  submitMs: 48_000,
+  confirmMs: 8_000,
+  transportMs: 125_000,
+  actionMs: 130_000,
+});
+
+/** Milliseconds left for a phase, capped and keeping a reserve for later phases. */
+function budgetMs(deadline, cap, reserve = 0) {
+  return Math.max(0, Math.min(cap, deadline - Date.now() - reserve));
+}
+
+function createSendContext(state, deadline) {
+  if (!state.uin || !state.loginSucceeded) throw new BridgeError(CODES.NOT_LOGGED_IN, '账号未登录，消息未提交');
+  const supplied = Number(deadline);
+  return { account: String(state.uin), generation: state.accountGeneration || 0,
+    deadline: Math.min(Date.now() + SEND_BUDGET.totalMs, Number.isFinite(supplied) && supplied > 0
+      ? supplied : Infinity), started: false, cancelled: false, submitted: false };
+}
+
+function rootOf(context) { return context.root || context; }
+function childSendContext(context) { return { root: rootOf(context), submitted: false }; }
+
+function assertSendContext(state, context) {
+  const root = rootOf(context);
+  const unknown = context.submitted;
+  if (String(state.uin) !== root.account || (state.accountGeneration || 0) !== root.generation) {
+    throw new BridgeError(unknown ? CODES.SEND_RESULT_UNKNOWN : CODES.ACCOUNT_SWITCHED,
+      unknown ? '提交后账号已变化，发送结果未知' : '排队请求所属账号已变化，消息未提交',
+      { details: { submission: unknown ? 'unknown' : 'not_submitted' } });
+  }
+  if (root.cancelled || Date.now() >= root.deadline || state.stopped) {
+    throw new BridgeError(unknown ? CODES.SEND_RESULT_UNKNOWN : CODES.SEND_NOT_SUBMITTED,
+      unknown ? '提交后请求已过期，发送结果未知' : '发送请求已过期，消息未提交', { retryable: !unknown });
+  }
+}
+
+function startSendContext(context) {
+  const root = rootOf(context);
+  if (!root.started) {
+    root.deadline = Math.min(root.deadline, Date.now() + SEND_BUDGET.operationMs);
+    root.started = true;
+  }
+}
+
+/** The thunk is checked before calling QQ, not after an already-started promise. */
+async function sendStep(state, context, cap, reserve, operation, submits = false) {
+  assertSendContext(state, context);
+  const root = rootOf(context);
+  const remaining = budgetMs(root.deadline, cap, reserve);
+  if (!remaining) {
+    root.cancelled = true;
+    assertSendContext(state, context);
+  }
+  try {
+    const result = await withTimeout(Promise.resolve().then(() => {
+      assertSendContext(state, context);
+      if (submits && (!state.loginSucceeded || !state.msgService)) {
+        throw new BridgeError(CODES.MESSAGE_SERVICE_UNAVAILABLE, '消息服务不可用，消息未提交');
+      }
+      if (submits) context.submitted = true;
+      return operation();
+    }), remaining, submits ? 'QQ 提交' : '发送准备');
+    if (!submits) assertSendContext(state, context);
+    return result;
+  } catch (error) {
+    if (isTimeout(error)) {
+      root.cancelled = true;
+      throw new BridgeError(context.submitted ? CODES.SEND_RESULT_UNKNOWN : CODES.SEND_NOT_SUBMITTED,
+        context.submitted ? 'QQ 提交后等待超时，结果未知；请勿自动重试' : '发送准备超时，消息未提交',
+        { cause: error, retryable: !context.submitted });
+    }
+    if (context.submitted && !(error instanceof BridgeError)) {
+      throw new BridgeError(CODES.SEND_RESULT_UNKNOWN, 'QQ 提交后未取得明确结果：' + String(error?.message || error), { cause: error });
+    }
+    throw error;
+  }
+}
 
 const DEFAULTS = Object.freeze({
   enabled: true, minMs: 100, maxMs: 300,
@@ -140,10 +236,16 @@ class OutboundTiming {
     const entered = Date.now();
     const previous = this.tails.get(peer) || Promise.resolve();
     this.pending++;
+    const context = options.requestContext;
+    let timer;
     const task = previous.catch(() => {}).then(async () => {
+      clearTimeout(timer);
       this.running++;
       try {
-        if (Date.now() - entered > 120000) throw new OutboundBlocked('OUTBOUND_QUEUE_EXPIRED', '出站排队超过 120 秒');
+        if (context) assertSendContext(options.state, context);
+        if (Date.now() - entered > SEND_BUDGET.queueWaitMs) {
+          throw new OutboundBlocked('OUTBOUND_QUEUE_EXPIRED', '出站排队超过 ' + Math.round(SEND_BUDGET.queueWaitMs / 1000) + ' 秒');
+        }
         if (!options.maintenance) this.assertAllowed(true);
         const { config } = this.resolve();
         if (config.enabled && !options.maintenance) {
@@ -151,14 +253,24 @@ class OutboundTiming {
           if (delay) await new Promise(resolve => setTimeout(resolve, delay));
         }
         if (!options.maintenance) this.assertAllowed();
+        if (context) assertSendContext(options.state, context);
         return await operation();
       } finally { this.running--; }
     }).finally(() => { this.pending--; });
     const tail = task.catch(() => {});
     this.tails.set(peer, tail);
     void tail.finally(() => { if (this.tails.get(peer) === tail) this.tails.delete(peer); });
-    return task;
+    if (!context) return task;
+    const expired = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        rootOf(context).cancelled = true;
+        reject(new BridgeError(CODES.QUEUE_EXPIRED, 'bridge 出站排队已过期，消息未提交', { retryable: true }));
+      }, Math.max(1, Math.min(SEND_BUDGET.queueWaitMs, rootOf(context).deadline - Date.now())));
+      timer.unref?.();
+    });
+    return Promise.race([task, expired]).finally(() => clearTimeout(timer));
   }
 }
 
-module.exports = { OutboundTiming, OutboundBlocked, DEFAULTS };
+module.exports = { OutboundTiming, OutboundBlocked, DEFAULTS, SEND_CONTRACT, SEND_BUDGET, budgetMs,
+  createSendContext, childSendContext, assertSendContext, startSendContext, sendStep, rootOf };

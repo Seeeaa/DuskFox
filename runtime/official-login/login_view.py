@@ -34,10 +34,10 @@ def official_account():
                 except OSError:
                     continue
                 if re.fullmatch(re.escape(str(base)) + r"/nt_qq_[0-9a-f]+/nt_db/nt_msg\.db", target):
-                    return {"state": "authorized", "uin": markers[0] if len(markers) == 1 else ""}
+                    return {"state": "unknown", "uin": markers[0] if len(markers) == 1 else "", "profileOpen": True}
         except OSError:
             continue
-    return {"state": "unknown"}
+    return {"state": "unknown", "profileOpen": False}
 
 
 def is_qq_process(pid):
@@ -182,8 +182,6 @@ class Request(socketserver.StreamRequestHandler):
             action = self.rfile.readline(64).strip()
             if action == b"account":
                 result = official_account()
-            elif action in (b"frame", b"refresh") and official_account()["state"] == "authorized":
-                result = {"state": "confirmed", "hint": "已登录"}
             elif action == b"refresh":
                 try:
                     found = controls()["refresh"]

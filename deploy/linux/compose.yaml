@@ -35,7 +35,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/linux/Dockerfile.fox
-    image: duskfox-app:1.2.4
+    image: duskfox-app:1.3.0
     restart: unless-stopped
     init: true
     mem_limit: 320m

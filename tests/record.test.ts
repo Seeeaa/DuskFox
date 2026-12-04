@@ -4,8 +4,18 @@ import test from 'node:test';
 import { attachKernelEvents, createBridgeServer, toOb11Segments } from '../runtime/bridge/server.mjs';
 import { SimKernel, TINY_AMR } from '../runtime/bridge/sim-kernel.mjs';
 import { formatMessage, parseCqString, toCqString } from '../src/onebot/segments.ts';
-import type { RecordSegment, Segment } from '../src/core/model.ts';
+import type { Segment } from '../src/core/model.ts';
 import { startInstance, waitFor } from './helpers.ts';
+
+type RecordSegment = Segment & {
+  readonly type: 'record';
+  readonly data: {
+    readonly file: string;
+    readonly url?: string;
+    readonly path?: string;
+    readonly size?: number;
+  };
+};
 
 function recordOf(segments: readonly Segment[]): RecordSegment {
   const hit = segments.find((segment): segment is RecordSegment => segment.type === 'record');
@@ -144,11 +154,11 @@ test('语音：模拟内核入站语音映射成 record 段，并可用 get_reco
       .find((item) => item.segments.some((segment) => segment.type === 'record'));
     assert.ok(stored, '入站语音没有被存进消息窗口');
     const segment = recordOf(stored.segments);
-    assert.match(segment.file, /\.amr$/);
-    assert.equal(segment.url, voiceUrl);
+    assert.match(segment.data.file, /\.amr$/);
+    assert.equal(segment.data.url, voiceUrl);
     // path 是 QQ 容器里的 RichMedia 落盘路径，AstrBot 在 file 只是文件名时靠它取音频。
-    assert.match(String(segment.path ?? ''), /\.amr$/);
-    assert.equal(segment.size, TINY_AMR.length);
+    assert.match(String(segment.data.path ?? ''), /\.amr$/);
+    assert.equal(segment.data.size, TINY_AMR.length);
 
     await waitFor(async () => {
       const events = await instance.call('GET', '/api/events');
@@ -165,7 +175,7 @@ test('语音：模拟内核入站语音映射成 record 段，并可用 get_reco
     );
 
     // OneBot 规范用消息段的 file 定位：只要消息还在窗口里，没有 message_id 也要能取。
-    const byFile = await instance.call('POST', '/api/action/get_record', { file: segment.file });
+    const byFile = await instance.call('POST', '/api/action/get_record', { file: segment.data.file });
     assert.equal(byFile.json.status, 'ok');
     assert.equal(byFile.json.data.file, got.json.data.file);
 

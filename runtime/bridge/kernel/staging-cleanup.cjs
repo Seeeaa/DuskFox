@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { CHAT_PRIVATE, withTimeout, messageList } = require('./shared.cjs');
+const { CODES, BridgeError } = require('./errors.cjs');
 
 const PRODUCER = 'duskfox-forward-staging/v1';
 const DAY_MS = 86400000;
@@ -246,9 +247,11 @@ class StagingCleanup {
     this.flush(ledger);
     const service = this.ctx.state.msgService;
     if (String(this.ctx.state.uin) !== ledger.uin || !this.ctx.kernel.online || !service) {
-      throw new Error('暂存清理期间账号或消息服务已变化');
+      throw new BridgeError(CODES.ACCOUNT_SWITCHED, '暂存清理期间账号或消息服务已变化，已跳过本次清理');
     }
-    if (typeof service.deleteMsg !== 'function') throw new Error('客户端未提供 deleteMsg，无法清理过期暂存');
+    if (typeof service.deleteMsg !== 'function') {
+      throw new BridgeError(CODES.UNSUPPORTED, '客户端未提供 deleteMsg，无法清理过期暂存');
+    }
     const peer = { chatType: CHAT_PRIVATE, peerUid: ledger.selfUid, guildId: '' };
     const cutoff = Date.now() - this.config().stagingCleanupDays * DAY_MS;
     const candidates = batch.filter(entry => ledger.entries.has(entry.msgId) && !entry.cleanedAt && entry.createdAt < cutoff);
@@ -287,7 +290,7 @@ class StagingCleanup {
     }
     if (remove.length) {
       if (this.ctx.state.msgService !== service || String(this.ctx.state.uin) !== ledger.uin || !this.ctx.kernel.online) {
-        throw new Error('暂存删除前账号或消息服务已变化');
+        throw new BridgeError(CODES.ACCOUNT_SWITCHED, '暂存删除前账号或消息服务已变化，已跳过本次清理');
       }
       // Thirty-day-old records use local native deletion rather than the recall time window.
       const result = await withTimeout(Promise.resolve(service.deleteMsg(peer, remove)), 10000, 'staging deleteMsg');
@@ -298,9 +301,8 @@ class StagingCleanup {
     for (const id of [...remove, ...missing]) {
       const entry = ledger.entries.get(id);
       if (entry) entry.cleanedAt = Date.now();
-      this.ctx.state.nativeMessages.delete(id);
-      this.ctx.state.peerByMsgId.delete(id);
-      this.ctx.state.metaByMsgId.delete(id);
+      // 连同引用/媒体/转发索引一起逐出，清理后不留悬挂映射。
+      this.ctx.kernel.forgetMessage(id);
     }
     if (remove.length || missing.length) {
       this.markDirty(ledger);

@@ -12,6 +12,10 @@ export interface Ob11Response<T = unknown> {
   message: string;
   wording: string;
   echo?: unknown;
+  /** DuskFox business error extension; legacy v11 fields keep their meaning. */
+  code?: string;
+  retryable?: boolean;
+  submission?: string;
 }
 
 export type TransportName = 'http' | 'websocket' | 'sse';
@@ -49,11 +53,24 @@ export type Retcode = (typeof RETCODE)[keyof typeof RETCODE];
 
 export class ActionError extends Error {
   readonly retcode: number;
+  readonly code: string;
+  readonly retryable: boolean;
+  readonly submission?: string;
 
-  constructor(message: string, retcode: number = RETCODE.server) {
-    super(message);
+  constructor(message: string, retcode: number = RETCODE.server,
+    options: { code?: string; retryable?: boolean; submission?: string; cause?: unknown } = {}) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause });
     this.name = 'ActionError';
     this.retcode = retcode;
+    this.code = options.code || ({
+      [RETCODE.badParam]: 'BRIDGE_BAD_REQUEST', [RETCODE.unsupported]: 'BRIDGE_UNSUPPORTED',
+      [RETCODE.forbidden]: 'BRIDGE_FORBIDDEN', [RETCODE.notFound]: 'BRIDGE_NOT_FOUND',
+      [RETCODE.mediaNotReady]: 'BRIDGE_MEDIA_NOT_READY',
+    } as Record<number, string>)[retcode] || 'BRIDGE_INTERNAL';
+    this.retryable = options.retryable === true;
+    this.submission = options.submission || (this.code === 'SEND_RESULT_UNKNOWN' ? 'unknown'
+      : this.code === 'SEND_NOT_SUBMITTED' || this.code === 'OUTBOUND_QUEUE_EXPIRED' ? 'not_submitted'
+        : this.code === 'BRIDGE_SEND_FAILED' ? 'rejected' : undefined);
   }
 }
 
@@ -65,5 +82,8 @@ export function okResponse<T>(data: T, echo?: unknown): Ob11Response<T> {
 export function failedResponse(error: unknown, echo?: unknown): Ob11Response<null> {
   const retcode = error instanceof ActionError ? error.retcode : RETCODE.server;
   const message = error instanceof Error ? error.message : String(error);
-  return { status: 'failed', retcode, data: null, message, wording: message, echo };
+  return { status: 'failed', retcode, data: null, message, wording: message, echo,
+    code: error instanceof ActionError ? error.code : 'BRIDGE_INTERNAL',
+    retryable: error instanceof ActionError && error.retryable,
+    ...(error instanceof ActionError && error.submission ? { submission: error.submission } : {}) };
 }

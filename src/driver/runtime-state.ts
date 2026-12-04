@@ -3,6 +3,7 @@ import type { Capabilities, DriverContext } from './types.ts';
 import { capabilityMap } from './types.ts';
 import { readLegacyCapabilities } from './bridge/legacy-capabilities.ts';
 import type { BridgeStatusPayload } from './bridge/contract.ts';
+import { describeSendCompatibility } from './bridge/contract.ts';
 /** One account/runtime snapshot, shared by login, actions and event polling. */
 export class RuntimeState {
   readonly context: DriverContext;
@@ -11,6 +12,10 @@ export class RuntimeState {
   }
   /** Capabilities are replaced from the current runtime report. */
   caps: Capabilities = capabilityMap({});
+  accountOwner = '';
+  accountGeneration = 0;
+  nativeAccountGeneration: number | undefined;
+  #lastSendCompatibility = '';
   status: AccountStatus = {
     uin: '',
     nick: '',
@@ -56,6 +61,7 @@ export class RuntimeState {
   wasOnline = false;
   readonly inbox: InboundMessage[] = [];
   applyStatus(payload: BridgeStatusPayload): void {
+    this.nativeAccountGeneration = Number.isSafeInteger(payload.account_generation) ? payload.account_generation : undefined;
     this.phase = payload?.phase ?? '';
     if (typeof payload?.mode === 'string')
       this.simulated = payload.mode === 'sim';
@@ -72,6 +78,10 @@ export class RuntimeState {
     const sessionState = payload?.account_state ??
       (payload?.authorized || (messageReady && uin) ? 'authorized' : 'unknown');
     const authorized = sessionState === 'authorized';
+    if (authorized && uin && uin !== this.accountOwner) {
+      if (this.accountOwner) { this.accountGeneration++; this.inbox.length = 0; }
+      this.accountOwner = uin;
+    }
     const nativeReady = authorized && messageReady && Boolean(uin);
     // 事件流故障只影响"接收"，不得翻转发送能力与账号状态。
     // online = 已授权 && 消息服务就绪；事件流健康单独用 detail 与接收侧告警表达。
@@ -150,6 +160,13 @@ export class RuntimeState {
     this.contract = contract;
     if (instance) this.instance = instance;
     this.caps = payload.capabilities ?? readLegacyCapabilities(payload);
+    const compatibility = describeSendCompatibility(this.caps);
+    const marker = compatibility.state + ':' + compatibility.runtimeVersion;
+    if (marker !== this.#lastSendCompatibility) {
+      this.#lastSendCompatibility = marker;
+      if (compatibility.state === 'compatible') this.context.logger.info('driver:bridge', compatibility.reason);
+      else this.context.logger.warn('driver:bridge', compatibility.reason);
+    }
     if (changed) this.context.logger.info('driver:bridge', `运行时契约更新：contract=${contract} instance=${instance || '?'}`);
   }
 

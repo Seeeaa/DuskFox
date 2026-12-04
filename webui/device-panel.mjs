@@ -22,6 +22,12 @@ function basis(value) {
   return value;
 }
 
+function normalizeStatus(raw) {
+  const data = raw && typeof raw === 'object' ? raw : {};
+  const caps = data.capabilities && typeof data.capabilities === 'object' ? data.capabilities : {};
+  return { ...data, capabilities: { read: !!caps.read, write: !!caps.write, restart: !!caps.restart } };
+}
+
 function createPanel(api, escape) {
   let root, status, preview, items, busy = '', draft = null;
   let readError = '', listError = '', message = '', actionError = '';
@@ -92,7 +98,7 @@ function createPanel(api, escape) {
 
   async function readDevice() {
     try {
-      status = await api('GET', base);
+      status = normalizeStatus(await api('GET', base));
       readError = '';
       if (restartPending) {
         restartPending = false;
@@ -101,11 +107,13 @@ function createPanel(api, escape) {
       }
     } catch (err) {
       status = preview = items = null;
+      listError = '';
       readError = '设备状态读取失败：' + describeError(err);
       return;
     }
     try {
-      items = (await api('GET', base + '/backups')).items;
+      const result = await api('GET', base + '/backups');
+      items = Array.isArray(result?.items) ? result.items : [];
       listError = '';
     } catch (err) {
       items = null;

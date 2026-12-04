@@ -37,12 +37,24 @@ export function loginFrame(command: 'frame' | 'refresh' | 'account', socketPath 
 
 const grants = new Map<string, { until: number; owner: string }>();
 
-export function registerOfficialView(router: Router): void {
+export function registerOfficialView(router: Router, context: WebuiContext): void {
   if (!enabled) return;
   for (const command of ['frame', 'refresh'] as const) {
     router[command === 'frame' ? 'get' : 'post']('/api/official-login/' + command, async ({ res }) => {
       res.setHeader('Cache-Control', 'no-store');
-      try { sendJson(res, 200, await loginFrame(command)); }
+      try {
+        const account = await context.driver.status();
+        const authorized = account.sessionState !== 'signed_out' && account.state !== 'offline' &&
+          (account.sessionState === 'authorized' || account.online || account.state === 'logging');
+        if (authorized) {
+          sendJson(res, 200, { state: 'confirmed', hint: '已登录' });
+          return;
+        }
+        const frame = await loginFrame(command);
+        sendJson(res, 200, frame.state === 'confirmed'
+          ? { state: 'unavailable', hint: '等待 QQ 运行时确认登录状态。', needsWindow: true }
+          : frame);
+      }
       catch (error) { throw new HttpError(503, error instanceof Error ? error.message : String(error)); }
     });
   }

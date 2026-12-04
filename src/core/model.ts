@@ -51,7 +51,27 @@ export interface InboundMessage {
   readonly raw?: unknown;
 }
 
+/** Fox-side send contract; the native runtime keeps its own matching limits. */
+export const SEND_CONTRACT_VERSION = 1;
+/** Mirrored by kernel/timing.cjs; phase1-send-contract.test.ts checks the pair. */
+export const SEND_BUDGET = Object.freeze({
+  requestMs: 120_000, queueMs: 20_000, prepareMs: 52_000,
+  transportMs: 125_000, responseGraceMs: 5_000, actionMs: 130_000,
+});
+
+/** Server-created request state. Never populated from OneBot message data. */
+export interface SendRequestContext {
+  readonly deadline: number;
+  readonly account: string;
+  readonly generation?: number;
+  readonly nativeGeneration?: number;
+  readonly instance?: string;
+  handedOff: boolean;
+  cancelled: boolean;
+}
+
 export interface OutboundMessage {
+  readonly request?: SendRequestContext;
   readonly scene: Scene;
   readonly peerId: string;
   readonly segments: readonly Segment[];

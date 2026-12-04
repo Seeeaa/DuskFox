@@ -12,9 +12,10 @@ const { MetaDomain } = require('./kernel/meta.cjs');
 const { RequestsDomain } = require('./kernel/requests.cjs');
 const { SessionDomain } = require('./kernel/session.cjs');
 const { createNativeState } = require('./kernel/state.cjs');
-const { OutboundTiming } = require('./kernel/timing.cjs');
+const { OutboundTiming, OutboundBlocked, SEND_CONTRACT, createSendContext, startSendContext, assertSendContext } = require('./kernel/timing.cjs');
 const { ForwardDomain } = require('./kernel/forward.cjs');
 const { StagingCleanup } = require('./kernel/staging-cleanup.cjs');
+const { CODES, BridgeError } = require('./kernel/errors.cjs');
 const { ELEMENT_TEXT, ELEMENT_PIC } = require('./kernel/shared.cjs');
 
 /** Explicit facade; domains never modify the NativeKernel prototype. */
@@ -40,13 +41,16 @@ class NativeKernel {
     this.domains.meta = new MetaDomain(ctx);
     this.domains.requests = new RequestsDomain(ctx);
     this.domains.session = new SessionDomain(ctx);
+    // 元数据按账号分文件：账号身份在 Session 确认后才加载，避免把旧账号数据当成新账号。
+    this.state.metaPath = null;
     try {
-      this.state.metaPath = require('node:path').join(require('node:os').homedir(), '.duskfox-msg-meta.json');
-      this.domains.meta.loadMetaCache();
+      const { legacyMetaPath } = require('./kernel/meta.cjs');
+      if (require('node:fs').existsSync(legacyMetaPath())) {
+        this.state.probe.metaLegacyPreserved = legacyMetaPath();
+        console.warn('[bridge] 发现无账号归属的旧元数据文件，已保留未读取：' + legacyMetaPath());
+      }
     } catch (error) {
-      this.state.metaPath = null;
       this.state.probe.metaLoadError = String(error?.stack || error);
-      console.error('[bridge] metadata load failed:', error);
     }
   }
 
@@ -60,6 +64,7 @@ class NativeKernel {
   get downloadSegments() { return this.state.downloadSegments; }
   get passwordLoginEnabled() { return this.state.passwordLoginEnabled; }
   get pendingNative() { return this.state.pendingNative; }
+  get sendContract() { return SEND_CONTRACT; }
   get deviceCapabilities() { return this.domains.device.capabilities(); }
   deviceStatus() { return this.domains.device.status(); }
   devicePreview(mac) { return this.domains.device.preview(mac); }
@@ -144,27 +149,47 @@ class NativeKernel {
     return scene + ':' + id;
   }
   send(input) {
-    return this.state.timing.run(this.outboundKey(input.scene, input.peerId), () => this.domains.messages.send(input));
+    const requestContext = input.requestContext || this.createSendContext();
+    return this.state.timing.run(this.outboundKey(input.scene, input.peerId), () => {
+      startSendContext(requestContext);
+      assertSendContext(this.state, requestContext);
+      return this.domains.messages.send({ ...input, requestContext });
+    }, { requestContext, state: this.state }).catch(error => {
+      if (error instanceof BridgeError || error instanceof OutboundBlocked) throw error;
+      throw new BridgeError(requestContext.submitted ? CODES.SEND_RESULT_UNKNOWN : CODES.INTERNAL,
+        String(error?.message || error), { cause: error,
+          details: { submission: requestContext.submitted ? 'unknown' : 'not_submitted' } });
+    });
   }
-  sendNative(input) { return this.domains.messages.send(input); }
+  createSendContext(deadline) { return createSendContext(this.state, deadline); }
+  sendNative(input) { return this.domains.messages.send({ ...input, requestContext: input.requestContext || this.createSendContext() }); }
   sendForward(input) { return this.domains.forward.send(input); }
   recall(messageId) {
+    const requestContext = this.createSendContext();
     const peer = this.state.peerByMsgId.get(String(messageId));
     const key = peer ? this.outboundKey(peer.chatType === 2 ? 'group' : 'private', peer.peerUid) : 'recall:' + messageId;
-    return this.state.timing.run(key, () => this.domains.messages.recall(messageId));
+    return this.state.timing.run(key, () => this.domains.messages.recall(messageId), { requestContext, state: this.state });
   }
   loadMetaCache(...args) { return this.domains.meta.loadMetaCache(...args); }
+  clearMetaCache(...args) { return this.domains.meta.clearMetaCache(...args); }
+  evictMetaMessage(id) { return this.domains.messages.evictMetaMessage(id); }
+  forgetMessage(id) { return this.domains.messages.forgetMessage(id); }
+  trimMetaMessages() { return this.domains.messages.trimMetaMessages(); }
+  evictNativeMessage(...args) { return this.domains.messages.evictNativeMessage(...args); }
+  resetAccountData() { return this.domains.session.resetAccountData(); }
+  adoptAccount(uin) { return this.domains.session.adoptAccount(uin); }
   scheduleMetaFlush(...args) { return this.domains.meta.scheduleMetaFlush(...args); }
   attachRequestListeners(...args) { return this.domains.requests.attachRequestListeners(...args); }
   handleBuddyRequests(...args) { return this.domains.requests.handleBuddyRequests(...args); }
   handleGroupNotifies(...args) { return this.domains.requests.handleGroupNotifies(...args); }
   handleRequest(input) {
+    const requestContext = this.createSendContext();
     const group = this.state.groupNotices.get(input.flag);
     const friend = this.state.friendRequests.get(input.flag);
     const key = input.type === 'group'
       ? this.outboundKey('group', group?.group?.groupCode || input.flag)
       : this.outboundKey('private', friend?.friendUid || input.flag);
-    return this.state.timing.run(key, () => this.domains.requests.handleRequest(input));
+    return this.state.timing.run(key, () => this.domains.requests.handleRequest(input), { requestContext, state: this.state });
   }
   async start(...args) {
     await this.domains.session.start(...args);

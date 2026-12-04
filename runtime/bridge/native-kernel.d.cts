@@ -3,6 +3,16 @@
  * 这里只暴露测试实际用到的表面（请求事件映射与 uid→uin 解析）。
  */
 export declare class NativeKernel {
+  readonly sendContract: { readonly version: 1; readonly deadline: true; readonly account_provenance: true; readonly error_semantics: true };
+  createSendContext(deadline?: number): NativeSendContext;
+  send(input: NativeSendInput): Promise<{ messageId: string }>;
+  sendNative(input: NativeSendInput): Promise<{ messageId: string }>;
+  sendForward(input: NativeSendInput): Promise<{ messageId: string }>;
+  adoptAccount(uin: string): void;
+  evictNativeMessage(id: string): void;
+  evictMetaMessage(id: string): void;
+  forgetMessage(id: string): void;
+  trimMetaMessages(): void;
   constructor(options?: {
     wrapperObserved?: () => boolean;
     sessionProvider?: () => unknown;
@@ -70,4 +80,20 @@ export declare class NativeKernel {
 }
 
 export declare const ELEMENT_TEXT: number;
+export interface NativeSendContext {
+  account?: string;
+  generation?: number;
+  deadline?: number;
+  started?: boolean;
+  cancelled?: boolean;
+  submitted: boolean;
+  root?: NativeSendContext;
+}
+export interface NativeSendInput {
+  scene: 'private' | 'group';
+  peerId: string;
+  segments: readonly { type: string; data: Readonly<Record<string, unknown>> }[];
+  nativeElements?: unknown[];
+  requestContext?: NativeSendContext;
+}
 export declare const ELEMENT_PIC: number;

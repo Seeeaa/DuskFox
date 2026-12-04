@@ -189,7 +189,7 @@ class MediaDomain {
       }
     }
     while (this.ctx.state.nativeMessages.size > 2000) {
-      this.ctx.state.nativeMessages.delete(this.ctx.state.nativeMessages.keys().next().value);
+      this.ctx.kernel.evictNativeMessage(this.ctx.state.nativeMessages.keys().next().value);
     }
     return list;
   }
@@ -245,7 +245,7 @@ class MediaDomain {
       const entry = { path: filePath, at: Date.now() };
       for (const key of keys) this.ctx.state.mediaPaths.set(key, entry);
     }
-    while (this.ctx.state.mediaPaths.size > 2000) {
+    while (this.ctx.state.mediaPaths.size > this.ctx.state.retention.media) {
       this.ctx.state.mediaPaths.delete(this.ctx.state.mediaPaths.keys().next().value);
     }
   }
@@ -332,7 +332,7 @@ class MediaDomain {
       this.ctx.state.mediaPaths.set('element:' + String(msg.msgId) + ':' + String(outer.elementId || ''), {
         path: result.path, at: Date.now(), channel: 'FileAssistant',
       });
-      while (this.ctx.state.mediaPaths.size > 2000) this.ctx.state.mediaPaths.delete(this.ctx.state.mediaPaths.keys().next().value);
+      while (this.ctx.state.mediaPaths.size > this.ctx.state.retention.media) this.ctx.state.mediaPaths.delete(this.ctx.state.mediaPaths.keys().next().value);
       return { ok: true, path: result.path, size: result.size, channel: 'FileAssistant', errors: [...errors, ...result.errors] };
     } catch (error) {
       const details = error.downloadErrors?.length ? error.downloadErrors

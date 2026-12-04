@@ -55,6 +55,10 @@ export const OnebotConfigSchema = Type.Object({
   heartbeatIntervalMs: Type.Integer({ default: 30000, minimum: 1000 }),
   /** How numeric message ids are produced. */
   messageIdMode: Type.Union([Type.Literal('hash'), Type.Literal('seq')], { default: 'hash' }),
+  /** Recent-message window backing get_msg (count). */
+  messageStoreWindow: Type.Integer({ default: 500, minimum: 1, maximum: 100000 }),
+  /** numeric id -> native id window (count); independent of the store window. */
+  messageIdWindow: Type.Integer({ default: 5000, minimum: 1, maximum: 1000000 }),
   /** Attach the driver payload to each event as `raw`. */
   debug: Type.Boolean({ default: false }),
   /** Event families published to bot connections. */

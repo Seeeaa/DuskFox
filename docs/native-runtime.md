@@ -147,3 +147,52 @@ DISPLAY=:99 /opt/QQ/qq --no-sandbox &
 
 保存不会自动重启或退出账号；GUID 为本机 machine-id 与磁盘 MAC 的参考计算值。尚未进行真实 QQ 生效验证。
 
+## 7. 发送契约 v1
+
+本节描述当前发送接口；前文 v2 接入步骤保留为历史参考，不用于推断 v3 的发送保证。`contract` 继续为整数 3，新增能力对象：
+
+```json
+{
+  "capabilities": {
+    "send_contract": {
+      "version": 1,
+      "deadline": true,
+      "account_provenance": true,
+      "error_semantics": true
+    }
+  },
+  "instance": "rt-...",
+  "account_generation": 0
+}
+```
+
+`version` 标识发送子契约；三个支持位分别表示共享截止时间、服务端核对账号/代次/实例、结构化结果语义。仅实现旧 `/api/send` 或仅报告 `contract:3` 不代表支持这些行为。实现缺少任一部分就不能声明完整 v1。
+
+发送仍使用既有 POST `/api/send` 和 `/api/send-private`，不增加另一套发送端点。Fox 随请求传递：
+
+| 头 | 语义 |
+|---|---|
+| `X-DuskFox-Deadline` | 正整数 Unix 毫秒截止时间，只可缩短本地预算 |
+| `X-DuskFox-Account` | 预期账号；必须与服务端已确认账号相同 |
+| `X-DuskFox-Account-Generation` | 状态接口取得的账号代次，换号后旧值失效 |
+| `X-DuskFox-Instance` | 状态接口取得的 bridge 实例，不能将旧请求交给新实例 |
+
+请求头不是认证来源，Bearer 鉴权不变。运行时不按这些字段修改登录账号。素材和转发子请求沿用同一上下文，账号 A→B→A 也不能恢复旧代次的排队请求。
+
+共享总期限为 120 秒；单队列等待最多 20 秒，开始执行后的原生工作最多 100 秒，均不能超过剩余总期限。HTTP 最多保留 5 秒返回余量，OneBot 外层最多等待 130 秒。52 秒准备、48 秒提交和 8 秒确认都是剩余期限内的子上限，不能在每个转发节点重新计时。绝对期限要求 Fox 与 bridge 的系统时钟同步；双容器同宿主部署沿用同一时钟。
+
+| 结果 | bridge | OneBot 扩展 |
+|---|---|---|
+| 未提交 | `SEND_NOT_SUBMITTED` 或队列过期 code | `submission:not_submitted` |
+| QQ 明确拒绝 | `BRIDGE_SEND_FAILED` | `submission:rejected` |
+| QQ 调用后未确认 | HTTP 202、`unknown:true`、`SEND_RESULT_UNKNOWN` | `code:SEND_RESULT_UNKNOWN`、`submission:unknown`、`retryable:false` |
+| 已确认但返回前换号 | `BRIDGE_ACCOUNT_SWITCHED`、`submission:confirmed` | 保留相同 code/submission，不将 ID 登记到新账号 |
+
+未知结果不能伪装成普通未发送失败；同为 1500 的 OneBot retcode 通过业务 code 区分。没有自动重发 QQ 动作。
+
+新 Fox 只在明确声明 v1 后启用发送。旧 bridge 缺少声明时，发送在 Fox 本地返回 `1200 / BRIDGE_UNSUPPORTED / submission:not_submitted`，不静默降级；查询、接收、登录继续走既有接口。Fox 控制台 `/api/status.sendCompatibility` 和日志给出升级原因，升级对象是 QQ 镜像内的 bridge，不是仅替换 Fox。
+
+旧 Fox 可以忽略新增对象继续使用旧字段，但不能据此宣称具备新 Fox 的全部端到端保证。缓存上限和清理作用域见 architecture.md 的引用留存说明。
+
+预算映射和支持位覆盖在 `tests/phase1-send-contract.test.ts`，缓存窗口覆盖在 `tests/phase1-ownership.test.ts`。这些改动只有代码和测试源码，测试、构建和 QQ 联调还没跑。
+

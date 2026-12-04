@@ -1,13 +1,35 @@
 import { parseReplyHandle } from '../kernel/shared.cjs';
+import { CODES, BridgeError, codeOf, statusOf } from '../kernel/errors.cjs';
+import { SEND_BUDGET } from '../kernel/timing.cjs';
 
 /** One registration per method/path; no mirrored pathname list. */
 export function createAccountRoutes(context) {
-  const { kernel, logger, note, canSend, normalizeMessage } = context;
+  const { kernel, logger, note, canSend, normalizeMessage, instance } = context;
   const resultEnvelope = (ok, extra = {}) => ({ ok, ...extra });
+  const requestContext = (request, receivedAt) => {
+    const supplied = Number(request.headers['x-duskfox-deadline']);
+    if (request.headers['x-duskfox-deadline'] !== undefined && (!Number.isSafeInteger(supplied) || supplied <= 0)) {
+      throw new BridgeError(CODES.BAD_REQUEST, '发送截止时间必须为正整数毫秒时间戳');
+    }
+    const deadline = Math.min((receivedAt || Date.now()) + SEND_BUDGET.totalMs,
+      Number.isFinite(supplied) && supplied > 0 ? supplied : Infinity);
+    const owned = kernel.createSendContext?.(deadline);
+    const expectedAccount = request.headers['x-duskfox-account'];
+    const expectedGeneration = request.headers['x-duskfox-account-generation'];
+    const expectedInstance = request.headers['x-duskfox-instance'];
+    // Headers are preconditions, never a source for state.uin or the owner.
+    if (owned && ((expectedAccount !== undefined && expectedAccount !== owned.account) ||
+      (expectedGeneration !== undefined && Number(expectedGeneration) !== owned.generation) ||
+      (expectedInstance !== undefined && expectedInstance !== instance))) {
+      throw new BridgeError(CODES.ACCOUNT_SWITCHED, '请求的账号或运行时归属已失效，消息未提交',
+        { details: { submission: 'not_submitted' } });
+    }
+    return owned;
+  };
   return new Map([
-    ["POST /api/send", async ({ url, request, body, send }) => {
+    ["POST /api/send", async ({ url, request, body, send, receivedAt }) => {
 
-      if (!kernel.send) return send(501, { error: '运行时未实现统一发送' });
+      if (!kernel.send) return send(501, { ok: false, code: CODES.UNSUPPORTED, error: '运行时未实现统一发送' });
 
       let scene = 'private';
       let peerId = '';
@@ -39,7 +61,8 @@ export function createAccountRoutes(context) {
             continue;
           }
         }
-        const sent = await kernel.send({ scene, peerId, segments: body.segments });
+        const sent = await kernel.send({ scene, peerId, segments: body.segments,
+          requestContext: requestContext(request, receivedAt) });
         note(
           'send ' + scene + ' peer=' + peerId +
           ' segs=' + body.segments.map((segment) => String(segment?.type ?? '?')).join(',') +
@@ -48,29 +71,45 @@ export function createAccountRoutes(context) {
         return send(200, { message_id: sent.messageId });
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
+        const code = codeOf(error) || CODES.SEND_FAILED;
         // 消息可能已送达、只是拿不到回执：这不是普通失败，必须让调用方知道别自动重试。
-        if (detail.includes('SEND_RESULT_UNKNOWN')) {
+        if (code === CODES.SEND_RESULT_UNKNOWN) {
           logger.warn?.('[bridge] send ' + scene + ' peer=' + peerId + ' 结果未知：' + detail);
-          return send(202, { ok: false, unknown: true, error: detail.replace('SEND_RESULT_UNKNOWN: ', '') });
+          return send(202, { ok: false, unknown: true, code, retryable: false, submission: 'unknown', error: detail });
         }
-        console.error('[bridge] send failed', detail, '\n', error instanceof Error ? error.stack : '');
-        logger.warn?.('[bridge] send ' + scene + ' peer=' + peerId + ' 失败：' + detail);
-        return send(error.statusCode || 502, { error: '原生发送失败：' + detail, code: error.code, until: error.until });
+        if (code !== CODES.SEND_NOT_SUBMITTED) {
+          console.error('[bridge] send failed', detail, '\n', error instanceof Error ? error.stack : '');
+          logger.warn?.('[bridge] send ' + scene + ' peer=' + peerId + ' 失败：' + detail);
+        }
+        return send(statusOf(error), {
+          ok: false,
+          code,
+          submission: error.details?.submission,
+          retryable: error?.retryable === true || code === CODES.SEND_NOT_SUBMITTED,
+          error: (code === CODES.SEND_NOT_SUBMITTED ? '发送未完成：' : '原生发送失败：') + detail,
+          until: error.until,
+        });
       }
 
     }],
-    ["POST /api/send-private", async ({ url, request, body, send }) => {
+    ["POST /api/send-private", async ({ url, request, body, send, receivedAt }) => {
 
       try {
 
         const sent = await kernel.send({
+          requestContext: requestContext(request, receivedAt),
           scene: 'private',
           peerId: String(body.user_id ?? ''),
           segments: [{ type: 'text', data: { text: String(body.message ?? '') } }],
         });
         return send(200, { message_id: sent.messageId });
       } catch (error) {
-        return send(error.statusCode || 502, { error: '原生发送失败：' + (error instanceof Error ? error.message : String(error)), code: error.code, until: error.until });
+        const detail = error instanceof Error ? error.message : String(error);
+        const code = codeOf(error) || CODES.SEND_FAILED;
+        if (code === CODES.SEND_RESULT_UNKNOWN) {
+          return send(202, { ok: false, unknown: true, code, retryable: false, submission: 'unknown', error: detail });
+        }
+        return send(statusOf(error), { ok: false, code, submission: error.details?.submission, retryable: error.retryable === true, error: '原生发送失败：' + detail, until: error.until });
       }
 
     }],
@@ -78,11 +117,16 @@ export function createAccountRoutes(context) {
 
       try {
 
-        if (!body.message_id) return send(400, { error: '缺少 message_id' });
+        if (!body.message_id) return send(400, { ok: false, code: 'BAD_REQUEST', error: '缺少 message_id' });
         await kernel.recall(String(body.message_id));
         return send(200, resultEnvelope(true));
       } catch (error) {
-        return send(error.statusCode || 502, { error: '撤回失败：' + (error instanceof Error ? error.message : String(error)), code: error.code, until: error.until });
+        return send(statusOf(error), {
+          ok: false,
+          code: codeOf(error) || CODES.RECALL_FAILED,
+          error: '撤回失败：' + (error instanceof Error ? error.message : String(error)),
+          until: error.until,
+        });
       }
 
     }],
@@ -90,10 +134,12 @@ export function createAccountRoutes(context) {
 
       // Native lookup by message id; the framework falls back to this when its
       // local window no longer holds the message.
-      if (!kernel.getMessage) return send(501, { error: '运行时未实现按 ID 查询' });
+      if (!kernel.getMessage) return send(501, { ok: false, code: CODES.UNSUPPORTED, error: '运行时未实现按 ID 查询' });
       try {
         const requestedId = String(url.searchParams.get('message_id') ?? '');
-        if (requestedId.startsWith('dfr:') && !parseReplyHandle(requestedId)) return send(404, { error: '引用句柄无效' });
+        if (requestedId.startsWith('dfr:') && !parseReplyHandle(requestedId)) {
+          return send(404, { ok: false, code: CODES.NOT_FOUND, error: '引用句柄无效' });
+        }
         const peerId = String(url.searchParams.get('peer_id') || '');
         const hint = peerId ? {
           chatType: url.searchParams.get('scene') === 'group' ? 2 : 1,
@@ -103,11 +149,12 @@ export function createAccountRoutes(context) {
           hint.peerUid = await kernel.resolveUid(peerId);
         }
         const found = await kernel.getMessage(requestedId, hint);
-        if (!found) return send(404, { error: '消息不存在' });
+        if (!found) return send(404, { ok: false, code: CODES.NOT_FOUND, error: '消息不存在或已超出保留窗口' });
         return send(200, normalizeMessage(found));
       } catch (error) {
         // 原生查询报错保留原始原因；只有正常查询无结果才是 404。
-        return send(502, { error: error instanceof Error ? error.message : String(error) });
+        const code = codeOf(error) || CODES.INTERNAL;
+        return send(statusOf(error), { ok: false, code, error: error instanceof Error ? error.message : String(error) });
       }
 
     }],
@@ -168,12 +215,12 @@ export function createAccountRoutes(context) {
     }],
     ["GET /api/media", async ({ url, request, body, send }) => {
 
-      if (typeof kernel.media !== 'function') return send(501, { error: '运行时未实现媒体下载' });
+      if (typeof kernel.media !== 'function') return send(501, { ok: false, code: CODES.UNSUPPORTED, error: '运行时未实现媒体下载' });
       const requested = String(url.searchParams.get('kind') ?? 'image');
       // 未知 kind 必须明确报错：以前"非 record 即 image"会让 file/video 报"该消息不包含图片"，
       // 把"不支持"伪装成"消息里没有图片"（08 报告第 53/85 条要求禁止这种降级）。
       if (!['image', 'record', 'file', 'video'].includes(requested)) {
-        return send(400, { error: '未知的媒体类型 kind=' + requested + '（只支持 image|record|file|video）' });
+        return send(400, { ok: false, code: 'BAD_REQUEST', error: '未知的媒体类型 kind=' + requested + '（只支持 image|record|file|video）' });
       }
       const kind = requested;
       try {
@@ -182,9 +229,14 @@ export function createAccountRoutes(context) {
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         // 未落盘与原生下载失败分别返回 409/502。
-        const timedOut = detail.includes('MEDIA_DOWNLOAD_TIMEOUT');
-        const notReady = detail.includes('尚未落到本地') || detail.includes('未落盘');
-        return send(timedOut ? 504 : notReady ? 409 : 502, { error: detail });
+        const timedOut = codeOf(error) === CODES.TIMEOUT || detail.includes('MEDIA_DOWNLOAD_TIMEOUT');
+        const notReady = codeOf(error) === CODES.MEDIA_NOT_READY ||
+          detail.includes('尚未落到本地') || detail.includes('未落盘');
+        return send(timedOut ? 504 : notReady ? 409 : statusOf(error), {
+          ok: false,
+          code: timedOut ? CODES.TIMEOUT : notReady ? CODES.MEDIA_NOT_READY : codeOf(error) || CODES.INTERNAL,
+          error: detail,
+        });
       }
 
     }],

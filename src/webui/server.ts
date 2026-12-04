@@ -52,7 +52,7 @@ export class ConsoleServer {
     this.#context = options.context;
     this.#assetsDir = options.assetsDir;
     this.#router = createRouter(options.context);
-    registerOfficialView(this.#router);
+    registerOfficialView(this.#router, this.#context);
   }
 
   get host(): string {

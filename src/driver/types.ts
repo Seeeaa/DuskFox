@@ -9,6 +9,7 @@ import type {
   InboundMessage,
   LoginRequest,
   OutboundMessage,
+  SendRequestContext,
   ProcessInfo,
   QrPayload,
   StrangerInfo,
@@ -31,7 +32,22 @@ export type SegmentCapabilities = Readonly<Record<SegmentKind, boolean>>;
 /** 能不能把某类媒体取回本地字节（get_record / get_file …）。 */
 export type DownloadCapabilities = Readonly<Record<keyof typeof NO_DOWNLOADS, boolean>>;
 
+export interface SendContractCapabilities {
+  readonly version: number;
+  readonly deadline: boolean;
+  readonly account_provenance: boolean;
+  readonly error_semantics: boolean;
+}
+
+export interface SendCompatibility {
+  readonly state: 'compatible' | 'unsupported' | 'incompatible' | 'unknown';
+  readonly requiredVersion: number;
+  readonly runtimeVersion: number | null;
+  readonly reason: string;
+}
+
 export interface Capabilities {
+  readonly send_contract?: SendContractCapabilities;
   readonly device?: DeviceCapabilities;
   readonly privateMessage: boolean;
   readonly groupMessage: boolean;
@@ -265,6 +281,8 @@ export interface DeviceManager {
 
 /** Contract every account backend implements. */
 export interface AccountDriver {
+  sendCompatibility?(): SendCompatibility;
+  createSendContext?(deadline: number): SendRequestContext;
   readonly device?: DeviceManager;
   configureOutbound?(config: Record<string, unknown>): Promise<Record<string, unknown>>;
   outboundStatus?(): Promise<Record<string, unknown>>;

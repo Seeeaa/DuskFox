@@ -51,3 +51,35 @@ QQ 版本变化先修改入口或相关 kernel 领域，保持 HTTP 契约和段
 共享状态集中不等于各领域数据完全独占。当前用显式 ctx/state 表达关联，增加原生状态字段时统一落到 kernel/state.cjs，跨领域行为通过 kernel 门面调用。
 
 .editorconfig 统一 UTF-8、LF 和两空格。npm run format 使用现有 TypeScript 格式化器直接写入，npm run format:check 供后续独立检查使用。
+
+## 跨进程发送契约
+
+HTTP 主契约仍为数值 `contract:3`。发送截止时间、账号归属前置条件和结构化发送结果由独立的 `capabilities.send_contract` 声明，不能根据主契约数字或软件版本猜测。
+
+```json
+{
+  "contract": 3,
+  "capabilities": {
+    "send_contract": {
+      "version": 1,
+      "deadline": true,
+      "account_provenance": true,
+      "error_semantics": true
+    }
+  }
+}
+```
+
+声明源为 QQ 侧 `kernel/timing.cjs:SEND_CONTRACT`，由 NativeKernel 只读门面交给 `capabilities.mjs`，随 bridge `/api/status` 发布。它是对象，不进入旧版布尔 `features`，也不混进 text/image 等消息段列表。
+
+Fox 原样消费运行时能力，在 `driver/bridge/contract.ts:describeSendCompatibility` 解释发送契约。只有版本为 1 且三个支持位都为 true 才允许发送；未声明或不匹配时，在 HTTP 提交前返回 `BRIDGE_UNSUPPORTED`，不自动改走旧发送接口。
+
+Fox 控制台 `/api/status.sendCompatibility` 提供 `state/requiredVersion/runtimeVersion/reason`。状态包括 `compatible`、`unsupported`、`incompatible` 和尚不可达时的 `unknown`。不兼容不等于 QQ 退出，不能因此修改登录状态、清理会话或重启客户端。既有查询、接收和登录入口继续使用。
+
+发送上下文在服务端创建。Fox 入队时固定账号、代次、实例与截止时间；bridge 核对前置条件后，以自己确认的 QQ 身份创建原生上下文。`X-DuskFox-Account` 不是指定发送账号的参数，`X-DuskFox-Deadline` 也不能延长原生上限。
+
+队列、本地素材、原生上传、转发暂存、提交和回执共享请求期限。QQ 调用前使用带检查的函数入口，未开始的过期请求不得再提交；已经提交但未确认的结果保持未知。OneBot 通过 `code/retryable/submission` 扩展表达业务语义，原有 status/retcode/message/echo 保持兼容。
+
+Fox 预算源为 `src/core/model.ts:SEND_BUDGET`，原生预算源为 `kernel/timing.cjs:SEND_BUDGET`。两端独立部署，保留镜像定义；`tests/phase1-send-contract.test.ts` 比较配对数值、余量和子请求不重置期限，避免只改一端。测试源码不等于已经运行验证。
+
+引用留存仍归现有所有者：Fox 的 MessageStore/MessageIdRegistry 管协议窗口，原生 `state.retention` 管内容、元数据、replySources、forwardOwners 和媒体定位窗口。消息仍有原生内容或元数据时保留必要 peer；两者均过期才释放依赖索引。暂存清理仅按本部署、当前账号的来源台账操作。

@@ -1,5 +1,19 @@
 import type { AccountSessionState } from '../../core/model.ts';
-import type { Capabilities } from '../types.ts';
+import type { Capabilities, SendCompatibility } from '../types.ts';
+import { SEND_CONTRACT_VERSION } from '../../core/model.ts';
+
+/** A reported transport integer alone does not imply the send sub-contract. */
+export function describeSendCompatibility(capabilities: Pick<Capabilities, 'send_contract'>): SendCompatibility {
+  const report = capabilities.send_contract;
+  const base = { requiredVersion: SEND_CONTRACT_VERSION, runtimeVersion: report?.version ?? null };
+  if (!report) return { ...base, state: 'unsupported',
+    reason: 'bridge 未声明发送契约 v1，发送已禁用；请升级 QQ 镜像中的 bridge' };
+  if (report.version !== SEND_CONTRACT_VERSION || report.deadline !== true ||
+      report.account_provenance !== true || report.error_semantics !== true) {
+    return { ...base, state: 'incompatible', reason: 'bridge 的发送契约版本或支持位不匹配，发送已禁用；请使用配套 bridge' };
+  }
+  return { ...base, state: 'compatible', reason: '发送契约 v1 已声明：截止时间、账号归属和结果语义可用' };
+}
 
 export interface BridgeStatusPayload {
   /** Complete authoritative report in contract v3. */
@@ -21,6 +35,7 @@ export interface BridgeStatusPayload {
   readonly mode?: string;
   /** Identity of the runtime process instance; changes across restarts. */
   readonly instance?: string;
+  readonly account_generation?: number;
   /** Which OneBot segments the runtime can actually send / receive. */
   readonly send_segments?: string[];
   readonly recv_segments?: string[];

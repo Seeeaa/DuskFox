@@ -48,6 +48,7 @@ class LoginDomain {
     }
     if (code !== '0') return { accepted: true };
     this.ctx.state.uin = String(uin);
+    this.ctx.kernel.adoptAccount(uin);
     this.ctx.state.loggedOut = false;
     rememberAccount(this.ctx.state.uin);
     this.ctx.state.loginAt = 0;
@@ -99,6 +100,7 @@ class LoginDomain {
             const uin = String((result && result.uin) || '');
             if (!/^[1-9]\d{4,11}$/.test(uin)) return;
             self.ctx.state.uin = uin;
+            self.ctx.kernel.adoptAccount(uin);
             self.ctx.state.qrState = 'confirmed';
             self.ctx.state.qr = null;
             self.ctx.state.loginSucceeded = true;
@@ -129,6 +131,7 @@ class LoginDomain {
               self.ctx.kernel.invalidateBinding();
             }
             self.ctx.state.uin = uin;
+            self.ctx.kernel.adoptAccount(uin);
             self.ctx.state.loginSucceeded = true;
             self.ctx.state.invalidatedSession = null;
             if (self.ctx.state.msgService) self.markOnline();
@@ -215,6 +218,7 @@ class LoginDomain {
     if (code && code !== '0' && code !== 'undefined') throw new Error('密码登录失败：' + code);
     if (code === '0' && !res?.loginErrorInfo?.errMsg) {
       this.ctx.state.uin = String(uin);
+    this.ctx.kernel.adoptAccount(uin);
       this.ctx.state.loginSucceeded = true;
       this.ctx.state.loginAt = 0;
       this.ctx.kernel.invalidateBinding();

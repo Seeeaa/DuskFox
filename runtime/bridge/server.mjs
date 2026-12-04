@@ -3,6 +3,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { normalizeMessage as normalizeNativeMessage } from './kernel/elements.cjs';
 import { DEFAULTS as OUTBOUND_DEFAULTS } from './kernel/timing.cjs';
+import { CODES } from './kernel/errors.cjs';
 import { createEventStream } from './event-stream.mjs';
 import { describeCapabilities } from './capabilities.mjs';
 import { createLoginPump } from './login-pump.mjs';
@@ -46,8 +47,16 @@ export function createBridgeServer(options) {
   });
 
   const server = http.createServer((request, response) => {
+    const receivedAt = Date.now();
     const url = new URL(request.url ?? '/', 'http://localhost');
+    const ownedQuery = /^\/api\/(media|message|forward)(\/|$)/.test(url.pathname);
+    const queryAccount = String(kernel.uin || '');
+    const queryGeneration = Number(kernel.state?.accountGeneration || 0);
     const send = (status, value, afterFinish) => {
+      if (ownedQuery && (String(kernel.uin || '') !== queryAccount || Number(kernel.state?.accountGeneration || 0) !== queryGeneration)) {
+        status = 409;
+        value = { code: CODES.ACCOUNT_SWITCHED, error: '查询期间账号已变化，结果未交付' };
+      }
       if (afterFinish) response.once('finish', () => {
         Promise.resolve().then(afterFinish).catch(error => logger.error?.('[bridge] after response failed:', error));
       });
@@ -65,6 +74,16 @@ export function createBridgeServer(options) {
       const supplied = Buffer.from(String(request.headers.authorization ?? '').replace(/^Bearer\s+/i, ''));
       const authorized = supplied.length === expectedToken.length && crypto.timingSafeEqual(supplied, expectedToken);
       if (!authorized && !(kernel.mode === 'sim' && url.pathname.startsWith('/sim/'))) return send(401, { error: 'unauthorized' });
+      if (/^\/api\/(media|message|forward)(\/|$)/.test(url.pathname)) {
+        const expected = request.headers['x-duskfox-account'];
+        const generation = request.headers['x-duskfox-account-generation'];
+        const expectedInstance = request.headers['x-duskfox-instance'];
+        if ((expected !== undefined && expected !== String(kernel.uin || '')) ||
+          (generation !== undefined && Number(generation) !== Number(kernel.state?.accountGeneration || 0)) ||
+          (expectedInstance !== undefined && expectedInstance !== instance)) {
+          return send(409, { code: CODES.ACCOUNT_SWITCHED, error: '查询的账号或运行时归属已变化' });
+        }
+      }
       if (fault.status && Date.now() < fault.until) return send(fault.status, { error: 'injected fault' });
       if (Date.now() < fault.haltUntil) return send(503, { error: 'runtime temporarily offline' });
       const handler = routes.get(request.method + ' ' + url.pathname);
@@ -75,7 +94,7 @@ export function createBridgeServer(options) {
         catch { return send(400, { error: '请求体不是合法 JSON' }); }
       }
       try {
-        await handler({ url, request, body, send });
+        await handler({ url, request, body, send, receivedAt });
       } catch (error) {
         logger.error?.('[bridge] handler failed: ' + (error.stack || error));
         if (!response.headersSent) send(500, { error: error instanceof Error ? error.message : String(error) });

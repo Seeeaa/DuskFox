@@ -2,10 +2,74 @@
 /** Explicit domain instance. Shared data lives in ctx.state; cross-domain calls use ctx.kernel. */
 const { CHAT_PRIVATE, CHAT_GROUP, withTimeout, elementKind, messageList, replyId, parseReplyHandle, nativeForwardId } = require('./shared.cjs');
 const { rememberedAccount } = require('./meta.cjs');
+const { SEND_BUDGET, createSendContext, startSendContext, assertSendContext, sendStep, rootOf } = require('./timing.cjs');
+const { CODES, BridgeError, isTimeout } = require('./errors.cjs');
 
 class MessagesDomain {
   constructor(ctx) {
     this.ctx = ctx;
+  }
+
+  /** An index is released only after both native content and metadata expire. */
+  releaseMessageContext(id) {
+    const key = String(id || '');
+    const state = this.ctx.state;
+    if (!key || state.nativeMessages.has(key) || state.metaByMsgId.has(key)) return;
+    state.peerByMsgId.delete(key);
+    for (const [ownerKey, owner] of state.forwardOwners) {
+      if (String(owner?.nativeId || '') === key) state.forwardOwners.delete(ownerKey);
+    }
+    for (const [target, source] of state.replySources) {
+      if (String(source?.rootId || '') !== key) continue;
+      state.replySources.delete(target);
+      if (!state.nativeMessages.has(target) && !state.metaByMsgId.has(target)) state.peerByMsgId.delete(target);
+    }
+    const entries = new Set();
+    for (const [mediaKey, entry] of state.mediaPaths) {
+      if (mediaKey.startsWith('element:' + key + ':') || mediaKey === 'msg:' + key || mediaKey.startsWith('msg:' + key + ':')) entries.add(entry);
+    }
+    for (const [mediaKey, entry] of state.mediaPaths) if (entries.has(entry)) state.mediaPaths.delete(mediaKey);
+  }
+
+  evictNativeMessage(id) {
+    this.ctx.state.nativeMessages.delete(String(id));
+    this.releaseMessageContext(id);
+  }
+
+  evictMetaMessage(id) {
+    this.ctx.state.metaByMsgId.delete(String(id));
+    this.releaseMessageContext(id);
+  }
+
+  forgetMessage(id) {
+    this.ctx.state.metaByMsgId.delete(String(id));
+    this.evictNativeMessage(id);
+  }
+
+  trimMetaMessages() {
+    const state = this.ctx.state;
+    while (state.metaByMsgId.size > state.retention.meta) this.evictMetaMessage(state.metaByMsgId.keys().next().value);
+  }
+
+  #trimReplySources() {
+    const state = this.ctx.state;
+    while (state.replySources.size > state.retention.reply) {
+      const oldest = state.replySources.keys().next();
+      if (oldest.done) break;
+      state.replySources.delete(oldest.value);
+      if (!state.nativeMessages.has(oldest.value) && !state.metaByMsgId.has(oldest.value)) {
+        state.peerByMsgId.delete(oldest.value);
+      }
+    }
+  }
+
+  #trimForwardOwners() {
+    const state = this.ctx.state;
+    while (state.forwardOwners.size > state.retention.forward) {
+      const oldest = state.forwardOwners.keys().next();
+      if (oldest.done) break;
+      state.forwardOwners.delete(oldest.value);
+    }
   }
 
   /** Cache history without publishing it; seed reply lookups from the referencing message. */
@@ -39,12 +103,11 @@ class MessagesDomain {
       });
       if (sourcePeer.peerUid) this.ctx.state.peerByMsgId.set(target, sourcePeer);
     }
-    while (this.ctx.state.nativeMessages.size > 2000) {
-      this.ctx.state.nativeMessages.delete(this.ctx.state.nativeMessages.keys().next().value);
+    while (this.ctx.state.nativeMessages.size > this.ctx.state.retention.native) {
+      this.evictNativeMessage(this.ctx.state.nativeMessages.keys().next().value);
     }
-    while (this.ctx.state.replySources.size > 5000) {
-      this.ctx.state.replySources.delete(this.ctx.state.replySources.keys().next().value);
-    }
+    this.#trimReplySources();
+    this.#trimForwardOwners();
     return message;
   }
 
@@ -67,10 +130,25 @@ class MessagesDomain {
         at: Date.now(),
       });
     }
-    // 发送回显：QQ 会把自己刚发出去的消息再回调一次，但元素为空、senderUin=0。
-    // 这种回声既解析不出内容，还会被框架当成新消息重复触发指令，直接丢弃。
+    // 发送回显：QQ 会把自己刚发出去的消息再回调一次，元素可能为空、senderUin=0。
+    // 空回显既解析不出内容也不承载回执，直接丢弃；非空回显只做结构记录，不重复上报。
+    // 自消息的“是否上报”只由这一处决定，后面不再有第二个入口。
     if (elements.length === 0) return;
-    if (String(this.ctx.state.uin || '') && String(message.senderUin ?? '') === String(this.ctx.state.uin)) return;
+    const selfUin = String(this.ctx.state.uin || '');
+    const isSelfEcho = Boolean(selfUin && String(message.senderUin ?? '') === selfUin);
+    if (isSelfEcho) {
+      const types = elements.map((element) => String(element?.elementType ?? '?')).join(',');
+      console.log(
+        '[bridge] self-echo mid=' + String(message.msgId ?? '') +
+        ' seq=' + String(message.msgSeq ?? '') +
+        ' clientSeq=' + String(message.clientSeq ?? '') +
+        ' types=' + types,
+      );
+      this.ctx.state.probe.selfEcho = {
+        msgId: String(message.msgId ?? ''), at: Date.now(), types,
+      };
+      return;
+    }
     const msgId = String(message.msgId ?? '');
     if (msgId) {
       // 同一条消息可能经多个回调重复到达：只发一次，避免机器人重复回复。
@@ -84,17 +162,12 @@ class MessagesDomain {
         senderUin: String(message.senderUin ?? ''),
         peerUid: String(message.peerUid ?? ''),
         chatType: message.chatType,
+        account: String(this.ctx.state.uin || ''),
       };
       this.ctx.state.metaByMsgId.set(msgId, meta);
       this.ctx.state.peerByMsgId.set(msgId, { chatType: message.chatType, peerUid: meta.peerUid, guildId: '' });
       this.ctx.kernel.scheduleMetaFlush();
-      if (this.ctx.state.metaByMsgId.size > 600) {
-        const oldest = this.ctx.state.metaByMsgId.keys().next();
-        if (!oldest.done) {
-          this.ctx.state.metaByMsgId.delete(oldest.value);
-          this.ctx.state.peerByMsgId.delete(oldest.value);
-        }
-      }
+      this.trimMetaMessages();
       const uin = String(message.senderUin ?? '');
       const uid = String(message.senderUid ?? '');
       if (uin && uid) this.ctx.state.uinByUid.set(uid, uin);
@@ -108,18 +181,6 @@ class MessagesDomain {
     }
     this.ctx.kernel.rememberNativeShape(message);
     this.ctx.kernel.markOnline();
-    // 自己发出的消息会回显：记录元素类型，用来确认引用/@/图片是否真的进了原生包。
-    if (String(this.ctx.state.uin || '') && String(message.senderUin ?? '') === String(this.ctx.state.uin)) {
-      const types = (Array.isArray(message.elements) ? message.elements : [])
-        .map((element) => String(element?.elementType ?? '?'))
-        .join(',');
-      console.log(
-        '[bridge] self-echo mid=' + String(message.msgId ?? '') +
-        ' seq=' + String(message.msgSeq ?? '') +
-        ' clientSeq=' + String(message.clientSeq ?? '') +
-        ' types=' + types,
-      );
-    }
     this.ctx.state.emit({ type: 'message', native: message });
   }
 
@@ -128,14 +189,25 @@ class MessagesDomain {
      * 【待实机验证】getMsgsByMsgId 的返回结构与 peer 是否必需。
      */
   async getMessage(msgId, peerHint) {
+    const generation = this.ctx.state.accountGeneration;
+    const assertOwner = () => {
+      if (generation !== this.ctx.state.accountGeneration) throw new BridgeError(CODES.ACCOUNT_SWITCHED, '查询期间账号已切换');
+    };
     const key = String(msgId);
     const handle = key.startsWith('dfr:') ? parseReplyHandle(key) : null;
     if (key.startsWith('dfr:') && !handle) return null;
     const cached = this.ctx.state.nativeMessages.get(key);
     if (cached) return cached;
     const service = this.ctx.state.msgService;
-    if (!service) throw new Error('消息服务未就绪');
+    if (!service) throw new BridgeError(CODES.MESSAGE_SERVICE_UNAVAILABLE, '消息服务不可用：QQ 消息服务尚未就绪');
     let source = this.ctx.state.replySources.get(key);
+    if (!source && handle) {
+      const root = this.ctx.state.nativeMessages.get(handle.rootId) || this.ctx.state.metaByMsgId.get(handle.rootId);
+      const rootPeer = root?.parentMsgPeer || (root?.peerUid ? {
+        chatType: Number(root.chatType), peerUid: String(root.peerUid), guildId: '',
+      } : undefined);
+      if (rootPeer) source = { peer: rootPeer, ...handle };
+    }
     if (!source && handle && peerHint?.peerUid) {
       source = { peer: peerHint, ...handle };
     }
@@ -147,6 +219,7 @@ class MessagesDomain {
       if (typeof service[name] !== 'function') return [];
       try {
         const raw = await withTimeout(service[name](...args), 4000, name);
+        assertOwner();
         if (typeof raw?.result === 'number' && raw.result !== 0) {
           throw new Error(name + ' result=' + raw.result + ' ' + String(raw.errMsg || raw.errstr || ''));
         }
@@ -154,6 +227,7 @@ class MessagesDomain {
         return messageList(raw);
       } catch (error) {
         const detail = String(error?.message || error);
+        if (error instanceof BridgeError && error.code === CODES.ACCOUNT_SWITCHED) throw error;
         errors.push(detail);
         this.ctx.state.probe.byMsgIdError = detail;
         return [];
@@ -212,12 +286,12 @@ class MessagesDomain {
   }
 
   /** 读会话首屏最近消息；兼容几种返回外壳。 */
-  async aioMessages(peer, count = 10) {
+  async aioMessages(peer, count = 10, timeoutMs = 1200) {
     const service = this.ctx.state.msgService;
     if (!service || typeof service.getAioFirstViewLatestMsgs !== 'function') return null;
     let raw = null;
     try {
-      raw = await withTimeout(service.getAioFirstViewLatestMsgs(peer, count), 1200, 'getAioFirstViewLatestMsgs');
+      raw = await withTimeout(service.getAioFirstViewLatestMsgs(peer, count), Math.max(1, Math.min(1200, timeoutMs)), 'getAioFirstViewLatestMsgs');
     } catch (error) {
       this.ctx.state.probe.aioLatestError = String(error?.message || error);
       return null;
@@ -258,14 +332,19 @@ class MessagesDomain {
      * 不会把上一条消息的 id 当成本次回执。认不出来就返回 null，由调用方按失败上报。
      * 【待实机验证】getAioFirstViewLatestMsgs 的返回字段与发送后可见时延。
      */
-  async confirmSentMessage(peer, watermark, wantedKinds, textHint, startedAtSeconds) {
-    const deadline = Date.now() + 5000;
+  async confirmSentMessage(peer, watermark, wantedKinds, textHint, startedAtSeconds,
+    deadline = Date.now() + SEND_BUDGET.confirmMs, requestContext) {
+    const selfUin = String(this.ctx.state.uin || '');
+    // 认不出当前账号时不能比对发送者，宁可返回未知也不猜一条别人的消息。
+    if (!selfUin) return null;
     let intervalMs = 200;
     while (Date.now() < deadline) {
-      const list = await this.aioMessages(peer, 20);
+      if (requestContext) assertSendContext(this.ctx.state, requestContext);
+      const list = await this.aioMessages(peer, 20, deadline - Date.now());
       if (list && list.length > 0) {
         const candidates = list.filter((item) => {
           if (!item || !item.msgId) return false;
+          if (String(item.senderUin ?? '') !== selfUin) return false;
           const seq = Number(item.msgSeq ?? 0);
           if (watermark > 0 && seq > 0 && seq <= watermark) return false;
           const seconds = Number(item.msgTime ?? 0);
@@ -282,9 +361,11 @@ class MessagesDomain {
           }
           return true;
         });
-        if (candidates.length > 0) {
-          if (candidates.length > 1) this.ctx.state.probe.sendAmbiguous = candidates.length;
-          return candidates.sort((left, right) => Number(left.msgSeq ?? 0) - Number(right.msgSeq ?? 0)).pop() || null;
+        if (candidates.length === 1) return candidates[0];
+        if (candidates.length > 1) {
+          // 多条同时满足只说明回执歧义；挑“最新一条”就是猜，撤回/引用会指错。
+          this.ctx.state.probe.sendAmbiguous = candidates.length;
+          return null;
         }
         this.ctx.state.probe.aioLatestKeys = Object.keys(list[0] || {}).slice(0, 16);
       }
@@ -296,54 +377,54 @@ class MessagesDomain {
     return null;
   }
 
-  async send({ scene, peerId, segments, nativeElements }) {
-    if (!this.ctx.state.msgService) throw new Error('消息服务未就绪');
-    // 安全阀：万一客户端的自动登录落到别的账号上，绝不代它发消息。
+  async send({ scene, peerId, segments, nativeElements, requestContext }) {
+    const request = requestContext || createSendContext(this.ctx.state);
+    startSendContext(request);
+    assertSendContext(this.ctx.state, request);
+    const root = rootOf(request);
+    if (!this.ctx.state.msgService) throw new BridgeError(CODES.MESSAGE_SERVICE_UNAVAILABLE, '消息服务不可用，消息未提交');
     const remembered = rememberedAccount();
-    if (remembered && this.ctx.state.uin && String(this.ctx.state.uin) !== remembered) {
-      throw new Error('当前登录账号 ' + this.ctx.state.uin + ' 与既定机器人 ' + remembered + ' 不符，已拒绝发送');
-    }
+    if (remembered && root.account !== remembered) throw new BridgeError(CODES.ACCOUNT_MISMATCH,
+      '当前账号与既定机器人不符，消息未提交');
     if (!nativeElements && segments.some(segment => segment.type === 'forward')) {
-      return this.ctx.kernel.sendForward({ scene, peerId, segments });
+      return this.ctx.kernel.sendForward({ scene, peerId, segments, requestContext: request });
     }
-    // 【待实机验证】群聊 peerUid 用群号；私聊 peerUid 必须换成 uid。
-    const peerUid = scene === 'group' ? String(peerId) : await this.ctx.kernel.resolveUid(peerId);
-    const elements = nativeElements || await this.ctx.kernel.toNativeElements(segments, scene, peerId);
+    const prepare = operation => sendStep(this.ctx.state, request, SEND_BUDGET.uploadMs, SEND_BUDGET.confirmMs, operation);
+    const peerUid = scene === 'group' ? String(peerId) : await prepare(() => this.ctx.kernel.resolveUid(peerId));
+    const elements = nativeElements || await prepare(() => this.ctx.kernel.toNativeElements(segments, scene, peerId));
     const peer = { chatType: scene === 'group' ? CHAT_GROUP : CHAT_PRIVATE, peerUid, guildId: '' };
+    const wantedKinds = [...new Set(elements.map(elementKind))].filter(kind => kind && kind !== 'reply');
+    const textHint = segments.filter(segment => segment?.type === 'text').map(segment => String(segment.data.text ?? '')).join('');
+    const watermark = await prepare(() => this.selfSeqWatermark(peer).catch(() => 0));
     const startedAtSeconds = Math.floor(Date.now() / 1000);
-    // 认回执时要比对段类型：纯图片/语音/文件消息没有文本可以匹配。
-    const wantedKinds = [...new Set(elements.map(elementKind))].filter((kind) => kind && kind !== 'reply');
-    const textHint = segments
-      .filter((segment) => segment?.type === 'text')
-      .map((segment) => String(segment?.data?.text ?? ''))
-      .join('');
-    // 发送前水位：拿不到就当 0（只按时间和段类型匹配），绝不伪造 id。
-    const watermark = await this.selfSeqWatermark(peer).catch(() => 0);
-    // 图片要先上传到腾讯 CDN：3MB 的图实测就能超过 12 秒，别把正常发送当超时掐掉。
     this.ctx.state.timing.assertAllowed();
-    const result = await withTimeout(this.ctx.state.msgService.sendMsg('0', peer, elements, new Map()), 120_000, 'sendMsg');
-    if (!result || result.result !== 0) throw new Error('sendMsg 返回 ' + JSON.stringify(result));
+    const result = await sendStep(this.ctx.state, request, SEND_BUDGET.submitMs, SEND_BUDGET.confirmMs,
+      () => this.ctx.state.msgService.sendMsg('0', peer, elements, new Map()), true);
+    if (!result || result.result !== 0) {
+      throw new BridgeError(CODES.SEND_FAILED, '原生发送被明确拒绝：' + JSON.stringify(result));
+    }
     this.ctx.state.probe.sendResultKeys = Object.keys(result).slice(0, 12);
-    const record = await this.confirmSentMessage(peer, watermark, wantedKinds, textHint, startedAtSeconds).catch(() => null);
-    const messageId = String((record && record.msgId) || result.msgId || '');
-    if (!messageId) {
-      // 结果不明时不能伪造一个 message_id：撤回/引用都会指错，调用方还会以为成功。
-      // 结果未知 ≠ 失败：消息可能已送达，框架自动重试会造成重复发送，所以给可识别前缀。
-      throw new Error('SEND_RESULT_UNKNOWN: 消息已提交客户端但未确认回执 msgId，结果未知（不要自动重试）');
+    let record = null;
+    if (!result.msgId) {
+      assertSendContext(this.ctx.state, request);
+      record = await this.confirmSentMessage(peer, watermark, wantedKinds, textHint, startedAtSeconds,
+        Math.min(root.deadline, Date.now() + SEND_BUDGET.confirmMs), request);
+    }
+    const messageId = String(result.msgId || record?.msgId || '');
+    if (!messageId) throw new BridgeError(CODES.SEND_RESULT_UNKNOWN, 'QQ 已接受消息但无法唯一确认回执；请勿自动重试');
+    if (String(this.ctx.state.uin) !== root.account || (this.ctx.state.accountGeneration || 0) !== root.generation) {
+      throw new BridgeError(CODES.ACCOUNT_SWITCHED, '原账号已确认发送，但账号已变化，不能登记到当前账号',
+        { details: { submission: 'confirmed' } });
     }
     if (record) {
       this.cacheMessage(record);
-      const meta = {
-        msgId: messageId,
-        msgSeq: String(record.msgSeq ?? ''),
-        msgTime: String(record.msgTime ?? ''),
-        senderUid: String(record.senderUid ?? ''),
-        senderUidStr: String(record.senderUidStr ?? ''),
-        senderUin: String(record.senderUin ?? this.ctx.state.uin ?? ''),
-        peerUid: String(peer.peerUid ?? ''),
-        chatType: peer.chatType,
-      };
-      this.ctx.state.metaByMsgId.set(messageId, meta);
+      this.ctx.state.metaByMsgId.set(messageId, {
+        msgId: messageId, msgSeq: String(record.msgSeq ?? ''), msgTime: String(record.msgTime ?? ''),
+        senderUid: String(record.senderUid ?? ''), senderUidStr: String(record.senderUidStr ?? ''),
+        senderUin: String(record.senderUin ?? root.account), peerUid: String(peer.peerUid), chatType: peer.chatType,
+        account: root.account,
+      });
+      this.trimMetaMessages();
       this.ctx.kernel.scheduleMetaFlush();
     }
     this.ctx.state.peerByMsgId.set(messageId, peer);
@@ -352,13 +433,27 @@ class MessagesDomain {
   }
 
   async recall(messageId) {
-    if (!this.ctx.state.msgService) throw new Error('消息服务未就绪');
+    if (!this.ctx.state.msgService) {
+      throw new BridgeError(CODES.MESSAGE_SERVICE_UNAVAILABLE, '消息服务不可用：QQ 消息服务尚未就绪');
+    }
     // 撤回必须带原始 Peer；收消息和发消息时都会写入 peerByMsgId。
-    const peer = this.ctx.state.peerByMsgId.get(String(messageId));
-    if (!peer) throw new Error('该消息不属于当前会话缓存，无法撤回');
+    const cached = this.ctx.state.nativeMessages.get(String(messageId)) || this.ctx.state.metaByMsgId.get(String(messageId));
+    const peer = this.ctx.state.peerByMsgId.get(String(messageId)) || cached?.parentMsgPeer ||
+      (cached?.peerUid ? { chatType: Number(cached.chatType), peerUid: String(cached.peerUid), guildId: '' } : undefined);
+    if (!peer) {
+      throw new BridgeError(CODES.NOT_FOUND, '该消息不属于当前账号的缓存（可能已超出保留窗口），无法撤回');
+    }
     // 【待实机验证】recallMsg 的返回与确认事件。
-    const result = await this.ctx.state.msgService.recallMsg(peer, [String(messageId)]);
-    if (result && result.result !== undefined && result.result !== 0) throw new Error('recallMsg 返回 ' + result.result);
+    try {
+      const result = await this.ctx.state.msgService.recallMsg(peer, [String(messageId)]);
+      if (result && result.result !== undefined && result.result !== 0) {
+        throw new BridgeError(CODES.RECALL_FAILED, '原生撤回被拒绝：result=' + result.result);
+      }
+    } catch (error) {
+      if (error instanceof BridgeError) throw error;
+      if (isTimeout(error)) throw new BridgeError(CODES.TIMEOUT, '撤回等待原生回执超时，结果未知', { cause: error });
+      throw new BridgeError(CODES.RECALL_FAILED, '撤回失败：' + String(error?.message || error), { cause: error });
+    }
     return true;
   }
 }

@@ -14,6 +14,7 @@ export function describeCapabilities(kernel) {
   const recv = direction(SEGMENTS, recvSegments);
   const download = direction(DOWNLOADS, downloadSegments);
   const capabilities = {
+    ...(kernel.sendContract ? { send_contract: kernel.sendContract } : {}),
     privateMessage: typeof kernel.send === 'function' && send.text,
     groupMessage: typeof kernel.send === 'function' && send.text,
     send, recv, download,

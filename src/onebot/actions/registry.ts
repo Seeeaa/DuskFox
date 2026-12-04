@@ -1,3 +1,4 @@
+import { SEND_BUDGET } from '../../core/model.ts';
 import { Type, type Static, type TObject, type TSchema } from '@sinclair/typebox';
 import { Value } from '@sinclair/typebox/value';
 import type { Logger } from '../../core/logger.ts';
@@ -5,12 +6,14 @@ import type { OnebotConfig } from '../../core/config.ts';
 import type { MessageIdRegistry } from '../../core/message-id.ts';
 import type { MessageStore } from '../../core/message-store.ts';
 import type { Stats } from '../../core/stats.ts';
-import type { AccountStatus } from '../../core/model.ts';
+import type { AccountStatus, SendRequestContext } from '../../core/model.ts';
 import type { AccountDriver, CapabilityKey } from '../../driver/types.ts';
 import type { MediaAccess } from '../media.ts';
 import { ActionError, RETCODE } from '../types.ts';
+import { DriverError, driverErrorCode, DRIVER_CODES } from '../../driver/errors.ts';
 
 export interface ActionContext {
+  readonly sendRequest?: SendRequestContext;
   readonly driver: AccountDriver;
   readonly config: OnebotConfig;
   readonly logger: Logger;
@@ -20,6 +23,8 @@ export interface ActionContext {
   readonly media?: MediaAccess;
   readonly stats: Stats;
   readonly selfId: () => number;
+  /** QQ uin owning the caches; may outlive a short offline period. */
+  readonly account: () => string;
   readonly online: () => boolean;
   readonly status: () => Promise<AccountStatus>;
   readonly startedAt: number;
@@ -36,6 +41,7 @@ export interface ActionDefinition<P extends TSchema = TObject, R = unknown> {
   /** Capabilities that must all be present, otherwise 1200 is returned. */
   readonly requires?: readonly CapabilityKey[];
   readonly timeoutMs?: number;
+  readonly outbound?: boolean;
   handle(params: Static<P>, context: ActionContext): Promise<R>;
 }
 
@@ -92,10 +98,18 @@ export class ActionRegistry {
       );
     }
     const params = this.#validate(definition, rawParams);
+    const request = definition.outbound ? context.sendRequest ?? context.driver.createSendContext?.(Date.now() + SEND_BUDGET.requestMs)
+      ?? { deadline: Date.now() + SEND_BUDGET.requestMs, account: context.account(), handedOff: false, cancelled: false }
+      : context.sendRequest;
+    const invocation: ActionContext = request ? {
+      ...context, sendRequest: request,
+      call: (name, params) => this.invoke(name, params, invocation),
+    } : context;
     const started = performance.now();
     try {
       // 原生调用偶尔会一直不回来；不设上限的话框架会等满 60 秒再报 WS API 超时。
-      const data = await withTimeout(definition.handle(params, context), definition.timeoutMs ?? ACTION_TIMEOUT_MS, actionName);
+      const data = await withTimeout(definition.handle(params, invocation), definition.timeoutMs ?? ACTION_TIMEOUT_MS,
+        actionName, definition.outbound ? request : undefined);
       const elapsed = Math.round(performance.now() - started);
       if (elapsed > 3000) this.#logger.warn('onebot', `${actionName} 较慢：${elapsed}ms`);
       else this.#logger.debug('onebot', `${actionName} ok (${elapsed}ms)`);
@@ -103,6 +117,11 @@ export class ActionRegistry {
     } catch (error) {
       if (error instanceof ActionError) throw error;
       const message = error instanceof Error ? error.message : String(error);
+      const mapped = retcodeForDriverCode(driverErrorCode(error));
+      if (mapped !== null) throw new ActionError(message, mapped, {
+        code: driverErrorCode(error), retryable: error instanceof DriverError && error.retryable, cause: error,
+        submission: error instanceof DriverError && typeof error.details.submission === 'string' ? error.details.submission : undefined,
+      });
       if (/OUTBOUND_(QUIET_HOURS|RANDOM_IDLE|QUEUE_EXPIRED)/.test(message)) throw new ActionError(message, RETCODE.forbidden);
       // 同一个动作反复失败（框架轮询、老版本 API）时不要刷屏：60 秒内只记一次。
       const now = Date.now();
@@ -138,12 +157,41 @@ export class ActionRegistry {
 }
 
 /** 单个 OneBot 动作的最长等待时间；发图要上传 CDN，比普通文本慢得多。 */
-const ACTION_TIMEOUT_MS = 130_000;
+const ACTION_TIMEOUT_MS = SEND_BUDGET.actionMs;
 
-function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+/**
+ * Driver codes -> OneBot retcodes. Exported so tests and other adapters share
+ * the mapping instead of re-matching message text.
+ */
+export function retcodeForDriverCode(code: string): number | null {
+  switch (code) {
+    case '': return null;
+    case DRIVER_CODES.BAD_REQUEST: return RETCODE.badParam;
+    case DRIVER_CODES.UNSUPPORTED: return RETCODE.unsupported;
+    case DRIVER_CODES.NOT_LOGGED_IN:
+    case DRIVER_CODES.NOT_FOUND: return RETCODE.notFound;
+    case DRIVER_CODES.FORBIDDEN:
+    case DRIVER_CODES.ACCOUNT_MISMATCH:
+    case DRIVER_CODES.ACCOUNT_SWITCHED:
+    case DRIVER_CODES.QUEUE_EXPIRED:
+    case DRIVER_CODES.QUIET_HOURS:
+    case DRIVER_CODES.RANDOM_IDLE: return RETCODE.forbidden;
+    case DRIVER_CODES.MEDIA_NOT_READY: return RETCODE.mediaNotReady;
+    default: return RETCODE.server;
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string, request?: SendRequestContext): Promise<T> {
   let timer: NodeJS.Timeout;
   const deadline = new Promise<T>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(label + ' 超时（' + ms + 'ms）')), ms);
+    timer = setTimeout(() => {
+      if (request) {
+        request.cancelled = true;
+        reject(new DriverError(request.handedOff ? DRIVER_CODES.SEND_RESULT_UNKNOWN : DRIVER_CODES.SEND_NOT_SUBMITTED,
+          request.handedOff ? '发送等待超时，无法确认结果；请勿自动重试' : '发送请求已过期，尚未交给 bridge',
+          { retryable: !request.handedOff }));
+      } else reject(new DriverError(DRIVER_CODES.TIMEOUT, label + ' 超时（' + ms + 'ms）'));
+    }, ms);
     timer.unref?.();
   });
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));

@@ -31,6 +31,7 @@ export function mountOfficialWindow(root, api, authorized) {
     clearInterval(poll);
   }
   async function connect() {
+    if (stopped) return;
     disconnect();
     const current = generation;
     button.disabled = true;
@@ -46,7 +47,7 @@ export function mountOfficialWindow(root, api, authorized) {
       client = new RFB(view, endpoint.href);
       client.scaleViewport = true;
       timer = setTimeout(() => {
-        if (current !== generation) return;
+        if (stopped || current !== generation) return;
         disconnect();
         hint.textContent = 'QQ 窗口连接超时';
       }, 10000);
@@ -61,6 +62,8 @@ export function mountOfficialWindow(root, api, authorized) {
         hint.textContent = event.detail?.clean ? '窗口已断开' : 'QQ 窗口传输失败';
       }, { once: true });
       client.addEventListener('securityfailure', (event) => {
+        if (stopped || current !== generation) return;
+        clearTimeout(timer);
         hint.textContent = event.detail?.reason || 'QQ 窗口认证失败';
       });
     } catch (error) {

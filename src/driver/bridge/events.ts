@@ -8,27 +8,61 @@ import { createHash } from 'node:crypto';
 export class BridgeEvents {
   readonly state: RuntimeState;
   readonly transport: BridgeTransport;
-  readonly #cursorFile: string;
+  readonly #endpointKey: string;
+  readonly #legacyFile: string;
+  #cursorFile = '';
   #saved = '';
   #hasCursor = false;
+  #account = '';
+  #legacyOwned: { cursor: number; instance: string; account: string } | null = null;
   constructor(state: RuntimeState, transport: BridgeTransport) {
     this.state = state;
     this.transport = transport;
-    const key = createHash('sha256').update(transport.endpoint).digest('hex').slice(0, 16);
-    this.#cursorFile = path.join(state.context.paths.data, 'bridge-cursor-' + key + '.json');
+    this.#endpointKey = createHash('sha256').update(transport.endpoint).digest('hex').slice(0, 16);
+    this.#legacyFile = path.join(state.context.paths.data, 'bridge-cursor-' + this.#endpointKey + '.json');
     try {
-      const saved = JSON.parse(fs.readFileSync(this.#cursorFile, 'utf8')) as { cursor?: unknown; instance?: unknown };
-      if (!Number.isSafeInteger(saved.cursor) || Number(saved.cursor) < 0 || typeof saved.instance !== 'string') throw new Error('游标文件格式无效');
-      state.cursor = Number(saved.cursor);
-      state.eventInstance = saved.instance;
-      this.#hasCursor = true;
+      const saved = JSON.parse(fs.readFileSync(this.#legacyFile, 'utf8')) as Record<string, unknown>;
+      if (Number.isSafeInteger(saved.cursor) && Number(saved.cursor) >= 0 &&
+          typeof saved.instance === 'string' && typeof saved.account === 'string' && saved.account) {
+        this.#legacyOwned = { cursor: Number(saved.cursor), instance: saved.instance, account: saved.account };
+      } else state.context.logger.warn('driver:bridge', '旧游标没有可信账号归属，原件保留；将在新文件中首次对齐');
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') state.context.logger.warn('driver:bridge', '恢复事件游标失败，将在首次轮询对齐：' + String(error));
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') state.context.logger.warn('driver:bridge',
+        '旧游标读取失败，原件保留：' + String(error));
     }
   }
 
+  async #selectAccount(account: string): Promise<void> {
+    if (account === this.#account) return;
+    const switching = Boolean(this.#account);
+    const accountKey = createHash('sha256').update(account).digest('hex').slice(0, 16);
+    const file = path.join(this.state.context.paths.data, `bridge-cursor-v2-${this.#endpointKey}-${accountKey}.json`);
+    let restored: { cursor: number; instance: string } | null = null;
+    if (!switching) {
+      try {
+        const saved = JSON.parse(await fs.promises.readFile(file, 'utf8')) as Record<string, unknown>;
+        if (saved.version !== 2 || saved.account !== account || !Number.isSafeInteger(saved.cursor) ||
+            Number(saved.cursor) < 0 || typeof saved.instance !== 'string') {
+          throw new Error('账号游标格式或归属无效，保留原文件：' + file);
+        }
+        restored = { cursor: Number(saved.cursor), instance: saved.instance };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        if (this.#legacyOwned?.account === account) restored = this.#legacyOwned;
+      }
+    }
+    this.#cursorFile = file;
+    this.#account = account;
+    this.#saved = '';
+    this.#hasCursor = restored !== null;
+    this.state.cursor = restored?.cursor ?? 0;
+    this.state.eventInstance = restored?.instance ?? '';
+    if (switching) this.state.context.logger.warn('driver:bridge', '账号已切换，将重新对齐事件游标，不重放历史');
+  }
+
   async #saveCursor(): Promise<void> {
-    const text = JSON.stringify({ cursor: this.state.cursor, instance: this.state.eventInstance }) + '\n';
+    if (!this.#account || !this.#cursorFile) throw new Error('尚未确认游标账号，拒绝保存');
+    const text = JSON.stringify({ version: 2, cursor: this.state.cursor, instance: this.state.eventInstance, account: this.#account }) + '\n';
     if (text !== this.#saved) {
       const temporary = this.#cursorFile + '.' + process.pid + '.tmp';
       await fs.promises.mkdir(path.dirname(this.#cursorFile), { recursive: true });
@@ -76,11 +110,14 @@ export class BridgeEvents {
       return;
     this.state.eventPolling = true;
     try {
+      const account = String(this.state.status.uin);
+      await this.#selectAccount(account);
       // Page until caught up. A batch is never assumed to be everything: the
       // runtime may cap batch size (the legacy one returns 100), and jumping to
       // the server cursor at batch end would skip the rest of the backlog.
       for (let page = 0; page < 16; page += 1) {
         const payload = await this.transport.request<BridgeEventEnvelope>(`/api/events?after=${this.#hasCursor ? this.state.cursor : 0}`);
+        if (this.state.status.uin !== account || this.state.status.sessionState !== 'authorized') return;
         const events = payload?.events ?? [];
         const serverCursor = Number(payload?.cursor ?? this.state.cursor);
         const instance = String(payload?.instance ?? '');
@@ -161,6 +198,10 @@ export class BridgeEvents {
     }
   }
   deliverEvent(data: Record<string, unknown>): void {
+    if (data.self_id !== undefined && String(data.self_id) !== this.state.status.uin) {
+      this.state.context.logger.warn('driver:bridge', '已跳过不属于当前账号的事件');
+      return;
+    }
     const postType = String(data.post_type ?? '');
     if (postType === 'message' || postType === 'message_sent') {
       const message = this.toMessage(data);
@@ -177,6 +218,7 @@ export class BridgeEvents {
     }
   }
   toMessage(data: Record<string, unknown>, allowHistory = false): InboundMessage | null {
+    if (data.self_id !== undefined && String(data.self_id) !== this.state.status.uin) return null;
     // Both post types are accepted: the runtime may report our own sends as
     // `message_sent`, and the framework re-emits them as message_sent anyway.
     if (data.post_type !== 'message' && data.post_type !== 'message_sent')

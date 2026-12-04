@@ -6,6 +6,7 @@ import { formatMessage, parseMessage, toCqString } from '../segments.ts';
 import type { OutboundMessage, Scene, Segment } from '../../core/model.ts';
 import { mediaReference, parseMediaReference, type MediaKind } from '../media.ts';
 import { messageIdentityFields, prepareMessageSegments, messageTimestamp } from '../message-fields.ts';
+import { driverErrorCode, DRIVER_CODES } from '../../driver/errors.ts';
 
 interface MessageShape {
   readonly ob11Id: number;
@@ -113,8 +114,17 @@ async function send(scene: Scene, peerId: number, params: SendParams, context: A
   const segments = withNativeReplyIds(parsed, context);
   const verdict = checkSegments(segments, scene, context);
   if (verdict) throw verdict;
-  if (!context.online()) throw new ActionError('账号未登录，无法发送消息', RETCODE.notFound);
+  if (!context.online()) {
+    const status = await context.status();
+    const code = status.bridgeReachable === false ? DRIVER_CODES.UNREACHABLE
+      : status.sessionState === 'authorized' ? DRIVER_CODES.MESSAGE_SERVICE_UNAVAILABLE : DRIVER_CODES.NOT_LOGGED_IN;
+    throw new ActionError(code === DRIVER_CODES.UNREACHABLE ? 'bridge 不可达，消息未提交'
+      : code === DRIVER_CODES.MESSAGE_SERVICE_UNAVAILABLE ? 'QQ 已授权，但消息服务尚未就绪，消息未提交' : '尚未确认 QQ 登录，消息未提交',
+      code === DRIVER_CODES.UNREACHABLE ? RETCODE.server : RETCODE.notFound,
+      { code, submission: 'not_submitted' });
+  }
   const outbound: OutboundMessage = {
+    request: context.sendRequest,
     scene,
     peerId: String(peerId),
     segments,
@@ -125,15 +135,23 @@ async function send(scene: Scene, peerId: number, params: SendParams, context: A
     result = await context.driver.sendMessage(outbound);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    if (detail.includes('SEND_RESULT_UNKNOWN')) {
+    if (driverErrorCode(error) === DRIVER_CODES.SEND_RESULT_UNKNOWN) {
       // 明确告知"结果未知"，并写进日志便于 08 对照真实投递。
       context.logger.warn('onebot', '发送结果未知：' + detail);
       throw new ActionError(
         '发送结果未知：消息可能已送达，但未取得可引用的 message_id；请勿自动重试以免重复发送',
         RETCODE.server,
+        { code: DRIVER_CODES.SEND_RESULT_UNKNOWN, retryable: false, cause: error },
       );
     }
     throw error;
+  }
+  const expected = context.sendRequest;
+  const current = expected && context.driver.createSendContext?.(expected.deadline);
+  if (expected && (expected.account !== context.account() ||
+    (current && (current.generation !== expected.generation || current.instance !== expected.instance)))) {
+    throw new ActionError('原账号已确认发送，但归属已变化，不能登记到当前账号', RETCODE.forbidden,
+      { code: DRIVER_CODES.ACCOUNT_SWITCHED, submission: 'confirmed' });
   }
   context.logger.info(
     'onebot',
@@ -144,6 +162,7 @@ async function send(scene: Scene, peerId: number, params: SendParams, context: A
   context.stats.incMessagesOut();
   const numericId = context.messageIds.register(result.messageId, scene, String(peerId));
   context.messages.save({
+    account: String(context.account() || context.selfId() || ''),
     nativeId: result.messageId,
     ob11Id: numericId,
     scene,
@@ -200,7 +219,12 @@ function locateMedia(params: MediaParams, kind: MediaKind, context: ActionContex
   const explicit = context.media?.locate(wanted) || parseMediaReference(wanted);
   if (explicit) {
     if (explicit.kind !== kind) throw new ActionError('媒体标识类型不匹配', RETCODE.badParam);
-    return mediaReference(explicit.nativeId, kind, explicit.selector);
+    if (!explicit.account && !context.messages.recent(context.messages.capacity).some(message =>
+      message.nativeId === explicit.nativeId && message.account === context.account())) {
+      throw new ActionError('旧媒体引用没有可确认的当前账号来源', RETCODE.notFound,
+        { code: DRIVER_CODES.ACCOUNT_MISMATCH });
+    }
+    return mediaReference(explicit.nativeId, kind, explicit.selector, explicit.account || context.account());
   }
   if (wanted.startsWith('dfm:')) throw new ActionError('媒体标识无效', RETCODE.badParam);
   let nativeId = params.message_id === undefined ? '' : context.messageIds.resolve(params.message_id)?.nativeId || '';
@@ -218,7 +242,7 @@ function locateMedia(params: MediaParams, kind: MediaKind, context: ActionContex
     selector = ref?.selector || '';
   }
   if (!nativeId) throw new ActionError('需要有效的 message_id、file 或 file_id', RETCODE.notFound);
-  return mediaReference(nativeId, kind, selector);
+  return mediaReference(nativeId, kind, selector, context.account());
 }
 
 function mediaDownloadActions(name: string, kind: MediaKind, label: string): Array<ActionDefinition<any, any>> {
@@ -257,7 +281,9 @@ function mediaDownloadActions(name: string, kind: MediaKind, label: string): Arr
         };
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
-        if (detail.includes('MEDIA_NOT_READY')) throw new ActionError(detail, RETCODE.mediaNotReady);
+        if (detail.includes('MEDIA_NOT_READY') || driverErrorCode(error) === DRIVER_CODES.MEDIA_NOT_READY) {
+          throw new ActionError(detail, RETCODE.mediaNotReady, { code: DRIVER_CODES.MEDIA_NOT_READY, cause: error });
+        }
         throw error;
       }
     },
@@ -288,7 +314,7 @@ function fileUrlAction(name: string): ActionDefinition<any, any> {
 
 function forwardSendAction(name: string, scene: Scene): ActionDefinition<any, any> {
   return {
-    name, description: '发送合并转发（已有消息或自定义 text/image 节点）',
+    name, description: '发送合并转发（已有消息或自定义 text/image 节点）', outbound: true,
     params: Type.Object({
       ...(scene === 'group' ? { group_id: GroupIdSchema } : { user_id: UserIdSchema }),
       messages: Type.Array(Type.Unknown(), { minItems: 1 }),
@@ -303,7 +329,7 @@ function forwardSendAction(name: string, scene: Scene): ActionDefinition<any, an
 
 function uploadFileAction(name: string, scene: Scene): ActionDefinition<any, any> {
   return {
-    name, description: '通过现有 RichMedia 发送文件',
+    name, description: '通过现有 RichMedia 发送文件', outbound: true,
     params: Type.Object({
       ...(scene === 'group' ? { group_id: GroupIdSchema } : { user_id: UserIdSchema }),
       file: Type.String(), name: Type.Optional(Type.String()),
@@ -323,6 +349,7 @@ export const messageActions: Array<ActionDefinition<any, any>> = [
   uploadFileAction('upload_private_file', 'private'),
   {
     name: 'send_private_msg',
+    outbound: true,
     description: '发送私聊消息',
     requires: ['privateMessage'],
     params: Type.Object({
@@ -336,6 +363,7 @@ export const messageActions: Array<ActionDefinition<any, any>> = [
   },
   {
     name: 'send_group_msg',
+    outbound: true,
     description: '发送群消息',
     requires: ['groupMessage'],
     params: Type.Object({
@@ -349,6 +377,7 @@ export const messageActions: Array<ActionDefinition<any, any>> = [
   },
   {
     name: 'send_msg',
+    outbound: true,
     description: '发送消息（按 message_type 或 id 字段推断会话）',
     requires: ['privateMessage'],
     params: Type.Object({
@@ -402,6 +431,7 @@ export const messageActions: Array<ActionDefinition<any, any>> = [
         if (fetched) {
           const ob11Id = params.message_id;
           context.messages.save({
+            account: String(context.account() || context.selfId() || ''),
             nativeId: fetched.messageId, nativeSeq: fetched.seq, ob11Id,
             scene: fetched.scene, peerId: fetched.peer.id, peerName: fetched.peer.name,
             senderId: fetched.sender.id, senderName: fetched.sender.name,
@@ -426,7 +456,10 @@ export const messageActions: Array<ActionDefinition<any, any>> = [
           }, context);
         }
       }
-      throw new ActionError('消息未找到：缓存未命中，原生消息与引用回查均未取得内容', RETCODE.notFound);
+      throw new ActionError(
+        '消息未找到：已超出保留窗口（最近 ' + context.messages.capacity + ' 条）或原生不可查',
+        RETCODE.notFound,
+      );
     },
   },
   ...mediaDownloadActions('get_image', 'image', '图片'),
@@ -491,7 +524,9 @@ export const messageActions: Array<ActionDefinition<any, any>> = [
     params: Type.Object({ message_id: MessageIdSchema }),
     async handle(params: { message_id: number }, context: ActionContext) {
       const resolved = context.messageIds.resolve(params.message_id);
-      if (!resolved) throw new ActionError('消息 ID 不存在或已超出保留窗口', RETCODE.notFound);
+      if (!resolved) {
+        throw new ActionError('消息 ID 不存在或已超出保留窗口（最近 ' + context.messageIds.capacity + ' 条）', RETCODE.notFound);
+      }
       await context.driver.recall(resolved.nativeId);
       return {};
     },

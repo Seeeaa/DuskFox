@@ -1,7 +1,7 @@
 import type { Logger } from '../core/logger.ts';
 import type { ConfigStore } from '../core/config.ts';
 import type { RuntimePaths } from '../core/paths.ts';
-import type { AccountDriver, DeviceManager } from '../driver/types.ts';
+import type { AccountDriver, DeviceManager, SendCompatibility } from '../driver/types.ts';
 import type { AccountStatus } from '../core/model.ts';
 import type { ConnectionInfo } from '../onebot/network/base.ts';
 import type { LoadedPlugin } from '../plugins/loader.ts';
@@ -29,6 +29,7 @@ export interface EndpointRow {
 }
 
 export interface StatusPayload {
+  readonly sendCompatibility?: SendCompatibility;
   readonly app: {
     readonly name: string;
     readonly version: string;

@@ -6,12 +6,15 @@ import type { ConfigStore } from '../core/config.ts';
 import type { Logger } from '../core/logger.ts';
 import type { Segment } from '../core/model.ts';
 import type { AccountDriver, MediaPayload } from '../driver/types.ts';
+import { DriverError, DRIVER_CODES } from '../driver/errors.ts';
 
 export type MediaKind = 'image' | 'record' | 'file' | 'video';
 export interface MediaReference {
   nativeId: string;
   kind: MediaKind;
   selector: string;
+  /** Owning QQ account; empty only for references created before login. */
+  account: string;
 }
 
 const KINDS = new Set(['image', 'record', 'file', 'video']);
@@ -38,8 +41,8 @@ const MIME: Record<string, string> = {
 };
 
 /** A locator contains no container path and selects one element, not just one message. */
-export function mediaReference(nativeId: string, kind: MediaKind, selector = ''): string {
-  return 'dfm:' + Buffer.from(JSON.stringify([nativeId, kind, selector])).toString('base64url');
+export function mediaReference(nativeId: string, kind: MediaKind, selector = '', account = ''): string {
+  return 'dfm:' + Buffer.from(JSON.stringify([nativeId, kind, selector, String(account || '')])).toString('base64url');
 }
 
 export function parseMediaReference(value: string): MediaReference | null {
@@ -50,10 +53,12 @@ export function parseMediaReference(value: string): MediaReference | null {
     const bytes = Buffer.from(encoded, 'base64url');
     if (bytes.toString('base64url') !== encoded) return null;
     const tuple: unknown = JSON.parse(bytes.toString('utf8'));
-    if (!Array.isArray(tuple) || tuple.length !== 3) return null;
-    const [nativeId, kind, selector] = tuple as unknown[];
-    if (typeof nativeId !== 'string' || !nativeId || typeof kind !== 'string' || !KINDS.has(kind) || typeof selector !== 'string') return null;
-    return { nativeId, kind: kind as MediaKind, selector };
+    // 3-tuple is the 1.2.6 format (no account); 4-tuple carries the owner.
+    if (!Array.isArray(tuple) || (tuple.length !== 3 && tuple.length !== 4)) return null;
+    const [nativeId, kind, selector, account = ''] = tuple as unknown[];
+    if (typeof nativeId !== 'string' || !nativeId || typeof kind !== 'string' || !KINDS.has(kind) ||
+        typeof selector !== 'string' || typeof account !== 'string') return null;
+    return { nativeId, kind: kind as MediaKind, selector, account };
   } catch { return null; }
 }
 
@@ -68,6 +73,8 @@ export class MediaAccess {
   readonly #responses = new Limiter(4, 32);
   #boundHost = '';
   #boundPort = 0;
+  #account = '';
+  #generation = 0;
 
   constructor(config: ConfigStore, driver: AccountDriver, logger: Logger) {
     this.#config = config;
@@ -78,6 +85,14 @@ export class MediaAccess {
   bind(host: string, port: number): void {
     this.#boundHost = host;
     this.#boundPort = port;
+  }
+
+  /** A real account switch drops in-flight downloads from the old account. */
+  setAccount(next: string): void {
+    const account = String(next || '').trim();
+    if (!account || account === this.#account) return;
+    if (this.#account) { this.#pending.clear(); this.#generation++; }
+    this.#account = account;
   }
 
   #signature(payload: string): string {
@@ -125,8 +140,8 @@ export class MediaAccess {
       const kind = segment.type as MediaKind;
       const existing = this.locate(String(data.file_id || '')) || this.locate(String(data.file || ''));
       const reference = existing
-        ? mediaReference(existing.nativeId, existing.kind, existing.selector)
-        : mediaReference(nativeId, kind);
+        ? mediaReference(existing.nativeId, existing.kind, existing.selector, existing.account || this.#account)
+        : mediaReference(nativeId, kind, '', this.#account);
       let name = String(data.file_name || data.name || '').split(/[\\/]/).pop() || '';
       if (!name) {
         const file = String(data.file || '');
@@ -154,10 +169,24 @@ export class MediaAccess {
 
   async read(ref: MediaReference): Promise<MediaPayload> {
     if (!this.#driver.fetchMedia) throw new Error('当前驱动不支持媒体下载');
-    const key = mediaReference(ref.nativeId, ref.kind, ref.selector);
+    if (!ref.account || !this.#account || ref.account !== this.#account) {
+      throw new DriverError(DRIVER_CODES.ACCOUNT_MISMATCH,
+        '媒体引用属于另一个账号（' + ref.account + '），当前账号为 ' + this.#account);
+    }
+    const key = mediaReference(ref.nativeId, ref.kind, ref.selector, ref.account);
+    const generation = this.#generation;
+    const assertOwner = () => {
+      if (ref.account !== this.#account || generation !== this.#generation) {
+        throw new DriverError(DRIVER_CODES.ACCOUNT_SWITCHED, '媒体请求所属账号已变化');
+      }
+    };
     let pending = this.#pending.get(key);
     if (!pending) {
-      pending = this.#downloads.run(() => this.#driver.fetchMedia!(ref.nativeId, ref.kind, ref.selector)).then(media => {
+      pending = this.#downloads.run(() => {
+        assertOwner();
+        return this.#driver.fetchMedia!(ref.nativeId, ref.kind, ref.selector);
+      }).then(media => {
+        assertOwner();
         if (!media) throw new Error('运行时未返回媒体内容：' + key);
         return media;
       });

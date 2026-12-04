@@ -23,7 +23,12 @@ const GROUP_NOTIFY_SKIP = [8, 12, 13];
 function withTimeout(promise, ms, label) {
   let timer;
   const deadline = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error((label || '原生调用') + ' 超时（' + ms + 'ms）')), ms);
+    timer = setTimeout(() => {
+      const error = new Error((label || '原生调用') + ' 超时（' + ms + 'ms）');
+      // 调用方按 code 判断“超时发生在提交前还是提交后”，不再匹配中文文案。
+      error.code = 'NATIVE_TIMEOUT';
+      reject(error);
+    }, ms);
     if (typeof timer.unref === 'function') timer.unref();
   });
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));

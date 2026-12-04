@@ -28,6 +28,7 @@ export function createSessionRoutes(context) {
         mode: kernel.mode,
         contract: 3,
         instance,
+        account_generation: Number(kernel.state?.accountGeneration || 0),
         capabilities: report.capabilities,
         features: report.features,
         send_segments: report.sendSegments,

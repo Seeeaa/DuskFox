@@ -194,6 +194,7 @@ export class Application implements WebuiContext {
         data: this.paths.data,
       },
       capabilities: this.capabilities(),
+      sendCompatibility: this.driver.sendCompatibility?.(),
       endpoints: this.endpoints(),
       plugins: this.plugins.list(),
     };

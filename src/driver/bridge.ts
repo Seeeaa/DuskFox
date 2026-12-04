@@ -7,6 +7,7 @@ import { BridgeOperations } from './bridge/operations.ts';
 import { BridgeDevice } from './bridge/device.ts';
 import { LoginCoordinator } from './login/coordinator.ts';
 import type { BridgeStatusPayload } from './bridge/contract.ts';
+import { describeSendCompatibility } from './bridge/contract.ts';
 
 /** Composition and polling only. Native details remain behind the HTTP contract. */
 export class BridgeDriver implements AccountDriver {
@@ -18,6 +19,13 @@ export class BridgeDriver implements AccountDriver {
   readonly #events: BridgeEvents;
   readonly #operations: BridgeOperations;
   readonly #login: LoginCoordinator;
+  createSendContext(deadline: number) { return this.#operations.createSendContext(deadline); }
+  sendCompatibility() {
+    const report = describeSendCompatibility(this.#runtime.caps);
+    return this.#runtime.status.bridgeReachable ? report : {
+      ...report, state: 'unknown' as const, reason: 'bridge 尚不可达，发送契约待确认',
+    };
+  }
   readonly device: BridgeDevice;
   #statusTimer: ReturnType<typeof setInterval> | null = null;
   #eventTimer: ReturnType<typeof setInterval> | null = null;
@@ -64,7 +72,9 @@ export class BridgeDriver implements AccountDriver {
   constructor(context: DriverContext, options: DriverOptions) {
     this.#runtime = new RuntimeState(context);
     const endpoint = (options.endpoint || process.env.DUSKFOX_BRIDGE_URL || 'http://127.0.0.1:16082').replace(/\/+$/, '');
-    this.#transport = new BridgeTransport(endpoint, options.token || process.env.DUSKFOX_BRIDGE_TOKEN || '');
+    this.#transport = new BridgeTransport(endpoint, options.token || process.env.DUSKFOX_BRIDGE_TOKEN || '', () => ({
+      account: this.#runtime.accountOwner, nativeGeneration: this.#runtime.nativeAccountGeneration, instance: this.#runtime.instance,
+    }));
     this.device = new BridgeDevice(this.#runtime, this.#transport);
     this.#events = new BridgeEvents(this.#runtime, this.#transport);
     this.#operations = new BridgeOperations(this.#runtime, this.#transport, this.#events);

@@ -6,6 +6,8 @@ function createNativeState() {
   const state = {};
 
   state.uin = '';
+  state.accountGeneration = 0;
+  state.retention = Object.freeze({ native: 2000, meta: 2000, reply: 5000, forward: 5000, media: 2000 });
   state.nick = '';
   state.avatar = '';
   /** 官方 QQ 确认账号身份后，才绑定消息服务。 */
@@ -73,9 +75,13 @@ function createNativeState() {
   state.memberWarmAt = new Map();
   /** 本次登录的起始时间（毫秒），落盘以便重启后仍显示连续在线时长。 */
   state.loginAt = 0;
-  /** 消息元数据落盘：重启后仍能引用/撤回旧消息。 */
+  /** 消息元数据落盘：按账号分文件，重启后仍能引用/撤回旧消息。 */
   state.metaPath = null;
   state.metaTimer = null;
+  /** 元数据当前所属账号；换号时据此丢弃旧条目。 */
+  state.metaAccount = '';
+  /** 当前缓存归属账号（由 Session 在确认真实换号时更新）。 */
+  state.accountOwner = '';
 
   state.groupListenerReady = false;
   /** 好友/加群请求缓存：OneBot 的 flag 由 seq/reqTime 拼出。 */

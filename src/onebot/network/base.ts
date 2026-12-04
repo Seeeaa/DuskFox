@@ -27,6 +27,8 @@ export interface NetworkHost {
   readonly config: () => OnebotConfig;
   /** Numeric self id, 0 while offline. */
   readonly selfId: () => number;
+  /** Account uin for ownership checks; empty while unknown. */
+  readonly account: () => string;
   readonly online: () => boolean;
   /** Dispatch an action coming from a bot connection. */
   readonly dispatch: (
