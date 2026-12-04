@@ -708,6 +708,12 @@ dl.kv{grid-template-columns:128px 1fr}
 #sbody.swap>*{animation:wipe .6s var(--ease-expo) both;animation-delay:calc(var(--w,0)*45ms)}
 @keyframes ixu{from{transform:translateY(0)}to{transform:translateY(-1em)}}
 @keyframes ixd{from{transform:translateY(-1em)}to{transform:translateY(0)}}
+#device-panel{overflow-wrap:anywhere}
+#device-panel .device-group{margin-top:26px}
+#device-panel h3{font-size:14px;margin:0 0 12px}
+#device-panel .device-caption{color:var(--muted);font-size:13px;margin:8px 0 14px}
+#device-panel .fld{max-width:32em;margin-bottom:14px}
+#device-panel .note{margin:14px 0}
 </style>
 <style>.wordwrap{position:fixed;left:0;right:0;display:flex;justify-content:center;perspective:1100px;pointer-events:none;z-index:101}.wordwrap span{display:inline-block;font-family:duskword;line-height:1;color:transparent;-webkit-text-stroke:0.9px var(--ink);transform:rotateY(-100deg);backface-visibility:hidden;-webkit-backface-visibility:hidden;will-change:transform;white-space:nowrap}</style></head>
 <body>
@@ -849,7 +855,7 @@ async function api(method,path,body){
   try{res=await fetch(path,opts)}catch(err){throw {network:true,message:'无法连接服务端：'+((err&&err.message)||err)}}
   var data=null;try{data=await res.json()}catch(e){data=null}
   if(res.status===401 && path!=='/api/auth/login'){unauth();throw {unauthorized:true,message:'未登录'}}
-  if(!res.ok)throw {status:res.status,message:((data&&(data.error||data.message))||('HTTP '+res.status))};
+  if(!res.ok)throw {status:res.status,message:((data&&(data.error||data.message))||('HTTP '+res.status)),details:data};
   return data;
 }
 
@@ -1153,7 +1159,8 @@ P.account={n:'账号',r:function(){
    (S.login&&S.login.logout?'<div class="row" style="margin-top:20px"><button class="btn g s" data-act="logout">退出登录</button></div>':'<div class="note" style="margin-top:20px">当前运行时未提供退出登录接口。</div>');
  })+'</div>'+
  '<div class="sec"><h2>登录 '+(drv.id==='mock'?'<span class="src">模拟驱动 · 二维码不可扫描</span>':SRC(API.qr))+'</h2><div class="tabs" data-tabs="lg">'+[['qr','扫码登录',!!(S.login&&S.login.qr)],['quick','快速登录',!!(S.login&&S.login.quick)],['pw','账号密码',!!(S.login&&S.login.password)],['window','QQ 窗口',!!S.officialLogin]].map(function(x){return '<button data-t="'+x[0]+'" class="'+(ltab===x[0]?'on':'')+'">'+x[1]+(x[2]?'':'<span class="off">不支持</span>')+'</button>'}).join('')+'</div><div id="lgbody"></div></div>'+
- '<div class="sec"><h2>QQ 进程 '+(S.procAvail?SRC(API.process):'<span class="src">待接入 · 当前驱动不提供进程信息</span>')+'</h2>'+(S.procAvail?gate(function(){return '<div id="procbody">'+procBody()+'</div>'}):'<div class="note">当前驱动没有进程信息接口，本节不显示进程指标。要查看 QQ 进程请使用原生运行时自带的工具。</div>')+'</div>'},
+ '<div class="sec"><h2>QQ 进程 '+(S.procAvail?SRC(API.process):'<span class="src">待接入 · 当前驱动不提供进程信息</span>')+'</h2>'+(S.procAvail?gate(function(){return '<div id="procbody">'+procBody()+'</div>'}):'<div class="note">当前驱动没有进程信息接口，本节不显示进程指标。要查看 QQ 进程请使用原生运行时自带的工具。</div>')+'</div>'+
+ '<div class="sec"><h2>设备标识管理 '+SRC({m:'GET',p:'/api/device'})+'</h2><div id="device-panel"><div class="state">正在读取设备信息…</div></div></div>'},
  i:function(){
   var tab=function(t){
    var b=$('#lgbody');if(!b)return;
@@ -1200,6 +1207,10 @@ P.account={n:'账号',r:function(){
   var t=$('[data-tabs=lg]');
   if(t)t.onclick=function(e){var v=e.target.dataset.t;if(!v)return;$$('button',this).forEach(function(x){x.classList.toggle('on',x===e.target)});tab(v)};
   loadProcess();
+  var panel=$('#device-panel');
+  import('/device-panel.mjs').then(function(module){
+   if(panel.isConnected)module.mountDevicePanel(panel,api,E);
+  }).catch(function(err){if(panel.isConnected)panel.textContent='设备面板加载失败：'+err.message});
  }};
 
 /* ====== 网络 ====== */
