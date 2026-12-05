@@ -279,8 +279,24 @@ export interface DeviceManager {
   restart(): Promise<{ readonly accepted: true }>;
 }
 
+/** Last observed bridge facts, without endpoints, account identifiers or credentials. */
+export interface DriverDiagnostics {
+  readonly observedAt: number | null;
+  readonly reachable: boolean;
+  readonly version: string | null;
+  readonly buildVersion: string | null;
+  readonly qqClientVersion: string | null;
+  readonly contract: number;
+  readonly instance: string | null;
+  readonly phase: string;
+  readonly mode: 'native' | 'sim' | null;
+  readonly pid: number | null;
+  readonly eventStream: { readonly cursor: number; readonly pollFailures: number };
+}
+
 /** Contract every account backend implements. */
 export interface AccountDriver {
+  diagnostics?(): DriverDiagnostics;
   sendCompatibility?(): SendCompatibility;
   createSendContext?(deadline: number): SendRequestContext;
   readonly device?: DeviceManager;
