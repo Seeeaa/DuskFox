@@ -304,6 +304,8 @@ export class Application implements WebuiContext {
   endpoints(): EndpointRow[] {
     const rows: EndpointRow[] = [
       { method: 'GET', path: '/api/status', wired: true },
+      { method: 'GET', path: '/api/diagnostics', wired: true },
+      { method: 'GET', path: '/api/diagnostics/export', wired: true },
       { method: 'GET', path: '/api/config', wired: true },
       { method: 'PUT', path: '/api/config', wired: true },
       { method: 'GET', path: '/api/logs', wired: true },
