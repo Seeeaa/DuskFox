@@ -45,3 +45,7 @@ deploy/linux/QQ.deb
 **/nt_qq/
 **/nt_data/
 **/forward-staging/
+
+# Local deployment image pins and backup archives.
+.deploy-state/
+*.tar.gz
