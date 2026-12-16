@@ -1,5 +1,11 @@
 FROM node:24.22.1-bookworm-slim
 
+ARG DUSKFOX_BUILD_VERSION=1.4.0
+LABEL org.opencontainers.image.version=$DUSKFOX_BUILD_VERSION \
+      io.duskfox.qq-client="3.2.32-52194"
+ENV DUSKFOX_BRIDGE_BUILD=$DUSKFOX_BUILD_VERSION \
+    DUSKFOX_QQ_CLIENT=3.2.32-52194
+
 ARG QQ_URL=https://qqdl.gtimg.cn/qqfile/QQNT/9.9.33/release/3f89efc5/QQ_3.2.32_260812_amd64_01.deb
 ARG QQ_SHA256=d085dd89397225061eb9f194308f688129818ed445777e97a4a0a16e13d7b0e8
 
@@ -28,6 +34,7 @@ COPY runtime/bridge/server.mjs /opt/QQ/resources/app/server.mjs
 COPY runtime/bridge/kernel /opt/QQ/resources/app/kernel
 COPY runtime/bridge/routes /opt/QQ/resources/app/routes
 COPY runtime/bridge/event-stream.mjs runtime/bridge/capabilities.mjs runtime/bridge/login-pump.mjs /opt/QQ/resources/app/
+COPY deploy/linux/health-qq.cjs /app/health-qq.cjs
 COPY deploy/linux/start-qq.sh /app/start.sh
 COPY runtime/official-login/login_view.py /app/login_view.py
 COPY deploy/linux/start-login-view.sh /app/start-login-view.sh
