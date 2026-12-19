@@ -2,7 +2,7 @@
 
 写给在 Windows 本机上试跑的人：用 Docker Desktop 起两个容器，一个是官方 QQ 客户端，一个是控制台。
 
-大体上是这样的（如果有小问题可以先问问 ai？我 win 环境还没试过，但是看 Docker Desktop 是这样搞的）。
+Docker Desktop 的 Linux 容器模式沿用同一份 Compose。需要升级、备份或回滚时，在 WSL 终端使用 [Linux 部署入口](../linux/README.md)，并保持原 Compose 项目名。
 
 ## 需求
 
@@ -96,7 +96,7 @@ docker compose -f deploy/linux/compose.yaml restart
 docker compose -f deploy/linux/compose.yaml down
 ```
 
-升级：`git pull` 之后重新 `build` 再 `up -d`。只改了控制台，可以只重建 fox 服务；桥接运行时也改了，就必须重建 qq 服务，重建后要重新扫码。
+升级与回滚请在 WSL 终端执行 `sh deploy/linux/manage.sh upgrade fox`、`upgrade qq` 或 `rollback fox/qq`，详细步骤见 Linux 部署说明。QQ profile 卷保留后会尝试恢复已有会话，不因重建镜像而主动退出账号。不要混用新的 Compose 项目名。
 
 **别用 `down --volumes`**：那会连数据卷一起删，登录状态和配置都没了，得重新扫码。
 
@@ -121,4 +121,4 @@ DUSKFOX_ONEBOT_PORT=23000
 
 - Linux 文档里的 SSH 隧道用不上，本机直接访问 127.0.0.1 就行。
 - 数据在 Docker 的虚拟磁盘里，备份得用 `docker run --rm -v` 打包，不能直接复制文件夹。
-- 容器内时区是 UTC，日志时间比北京时间少 8 小时。
+- 容器系统时区和日志显示独立；Fox 日志默认按 Asia/Shanghai 输出。
