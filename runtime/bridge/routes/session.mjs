@@ -22,6 +22,10 @@ export function createSessionRoutes(context) {
         nickname: status.nick,
         avatar: status.avatar,
         version: kernel.version,
+        // Software build metadata is distinct from transport and send contracts.
+        build_version: process.env.DUSKFOX_BRIDGE_BUILD || null,
+        qq_client_version: process.env.DUSKFOX_QQ_CLIENT || null,
+        pid: process.pid,
         phase,
         login_mode: login.enabled ? 'active' : 'passive',
         qr_ready: Boolean(kernel.currentQr() && !kernel.currentQr().expired),

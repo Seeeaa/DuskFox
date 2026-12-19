@@ -54,6 +54,8 @@ export interface BridgeStatusPayload {
   readonly nickname?: string;
   readonly avatar?: string;
   readonly version?: string;
+  readonly build_version?: string | null;
+  readonly qq_client_version?: string | null;
   readonly pid?: number;
   readonly cpu?: number;
   readonly memory_mb?: number;

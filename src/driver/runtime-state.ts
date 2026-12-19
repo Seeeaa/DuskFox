@@ -45,6 +45,11 @@ export class RuntimeState {
   /** Contract version and instance id reported by the runtime. */
   contract = 1;
   instance = '';
+  bridgeObservedAt: number | null = null;
+  bridgeVersion: string | null = null;
+  bridgeBuildVersion: string | null = null;
+  qqClientVersion: string | null = null;
+  bridgePid: number | null = null;
   pendingReported = false;
   qrRefreshable = true;
   /** When the current QR image was first observed, used to derive expiry. */
@@ -61,6 +66,11 @@ export class RuntimeState {
   wasOnline = false;
   readonly inbox: InboundMessage[] = [];
   applyStatus(payload: BridgeStatusPayload): void {
+    this.bridgeObservedAt = Date.now();
+    this.bridgeVersion = typeof payload.version === 'string' ? payload.version : null;
+    this.bridgeBuildVersion = typeof payload.build_version === 'string' ? payload.build_version : null;
+    this.qqClientVersion = typeof payload.qq_client_version === 'string' ? payload.qq_client_version : null;
+    this.bridgePid = Number.isSafeInteger(payload.pid) && Number(payload.pid) > 0 ? Number(payload.pid) : null;
     this.nativeAccountGeneration = Number.isSafeInteger(payload.account_generation) ? payload.account_generation : undefined;
     this.phase = payload?.phase ?? '';
     if (typeof payload?.mode === 'string')

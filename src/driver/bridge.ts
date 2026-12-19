@@ -26,6 +26,22 @@ export class BridgeDriver implements AccountDriver {
       ...report, state: 'unknown' as const, reason: 'bridge 尚不可达，发送契约待确认',
     };
   }
+  diagnostics(): import('./types.ts').DriverDiagnostics {
+    const runtime = this.#runtime;
+    return {
+      observedAt: runtime.bridgeObservedAt,
+      reachable: runtime.status.bridgeReachable === true,
+      version: runtime.bridgeVersion,
+      buildVersion: runtime.bridgeBuildVersion,
+      qqClientVersion: runtime.qqClientVersion,
+      contract: runtime.contract,
+      instance: runtime.instance || null,
+      phase: runtime.phase,
+      mode: runtime.bridgeObservedAt === null ? null : runtime.simulated ? 'sim' : 'native',
+      pid: runtime.bridgePid,
+      eventStream: { cursor: runtime.cursor, pollFailures: runtime.pollFailures },
+    };
+  }
   readonly device: BridgeDevice;
   #statusTimer: ReturnType<typeof setInterval> | null = null;
   #eventTimer: ReturnType<typeof setInterval> | null = null;
