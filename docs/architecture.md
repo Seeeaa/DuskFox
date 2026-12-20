@@ -83,3 +83,15 @@ Fox 控制台 `/api/status.sendCompatibility` 提供 `state/requiredVersion/runt
 Fox 预算源为 `src/core/model.ts:SEND_BUDGET`，原生预算源为 `kernel/timing.cjs:SEND_BUDGET`。两端独立部署，保留镜像定义；`tests/phase1-send-contract.test.ts` 比较配对数值、余量和子请求不重置期限，避免只改一端。测试源码不等于已经运行验证。
 
 引用留存仍归现有所有者：Fox 的 MessageStore/MessageIdRegistry 管协议窗口，原生 `state.retention` 管内容、元数据、replySources、forwardOwners 和媒体定位窗口。消息仍有原生内容或元数据时保留必要 peer；两者均过期才释放依赖索引。暂存清理仅按本部署、当前账号的来源台账操作。
+
+## 部署、诊断与升级边界
+
+QQ 容器拥有官方客户端、原生 bridge 与 profile；Fox 容器拥有协议适配、控制台和自身配置。保持 `qq-home`、`bridge-data`、`fox-state`、`login-view` 四个现有卷；Fox 只读 bridge 与登录视图共享卷。部署操作只在宿主机执行，不将 Docker socket、容器管理或镜像升级入口交给应用 HTTP。
+
+部署发布信息由 `deploy/linux/release.env` 指定镜像，`tools/set-release.mjs` 同步 package、lock 根版本、Fox VERSION、镜像标签、构建默认值与版本说明。QQ 标签同时包含固定客户端版本和 bridge 软件构建版本。客户端包来源与摘要是独立的固定依赖，普通 bridge 升级不顺手改变它。
+
+软件构建、客户端版本、HTTP 主契约与发送子契约分开报告；可选 build 字段缺失就显示未知，不按另一端版本猜测能力。`runtime/bridge/routes/session.mjs` 只发布宿主构建信息，Fox 的 RuntimeState 保存最近观测，BridgeDriver 提供不含配置与账号标识的只读诊断快照。WebUI 后端仅投影这些事实、现有连接与能力，不另建状态轮询器或登录判断。
+
+`GET /api/diagnostics` 和 `/api/diagnostics/export` 继承控制台鉴权与来源白名单。输出采用已知字段白名单，不复制整个配置、状态 detail、日志消息或连接对象。最近错误只导出时间/组件/级别/业务码，原始内容仍在本地日志。容器运行状态由宿主 `manage.sh status` 查看；HTTP 接口对不可观测的容器状态明确写 unobserved。进程存活、bridge 可达、账号授权、消息就绪与 OneBot 客户端连接不得合成一个健康布尔量。
+
+宿主脚本按 Compose 项目作用域保存镜像 pin 和升级前的回退标签；镜像回滚不恢复或改写用户数据。只更新 Fox 或 bridge 时复用同一组卷、令牌与契约协商；旧 bridge 缺发送契约不能静默退回旧发送路径。健康检查只观测 HTTP 宿主存活，不把未扫码/未联网当作注销、删卷或重启的指令。未来涉及持久格式变更的版本需要单独声明兼容范围，不能靠镜像回退推断数据兼容。

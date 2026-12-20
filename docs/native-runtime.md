@@ -196,3 +196,9 @@ DISPLAY=:99 /opt/QQ/qq --no-sandbox &
 
 预算映射和支持位覆盖在 `tests/phase1-send-contract.test.ts`，缓存窗口覆盖在 `tests/phase1-ownership.test.ts`。这些改动只有代码和测试源码，测试、构建和 QQ 联调还没跑。
 
+
+## 构建与只读诊断元信息
+
+bridge `/api/status` 增加可选 `build_version`、`qq_client_version`、`pid`。前两个为镜像中内置的 bridge 发布版本及固定 QQ 客户端标签，缺失时为 null；`version` 保持现有运行时实现标识，不替代契约版本，`pid` 为 bridge 所在原生宿主进程。HTTP 主契约和发送子契约不变，旧 Fox 可以忽略新增字段。
+
+Fox 将该信息作为最近状态观测缓存，供自身已鉴权的 `/api/diagnostics` 和 `/api/diagnostics/export` 投影使用；不会因此请求登录、预取媒体或控制容器。完整字段与脱敏规则见 [诊断接口](diagnostics.md)。修改本目录原生代码需要更新 QQ 镜像，仅替换 Fox dist 不会更新 bridge。
