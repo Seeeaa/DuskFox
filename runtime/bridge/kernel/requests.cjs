@@ -70,6 +70,7 @@ class RequestsDomain {
       const uid = String(item.friendUid);
       const uin = await this.ctx.kernel.resolveUin(uid);
       const flag = 'friend|' + uid + '|' + (item.reqTime || '');
+      if (this.ctx.state.friendRequests.has(flag)) continue;
       this.ctx.state.friendRequests.set(flag, { friendUid: uid, reqTime: String(item.reqTime || '') });
       this.ctx.state.emit({
         type: 'request',
@@ -102,12 +103,13 @@ class RequestsDomain {
       const uid = String(target.uid || '');
       const uin = uid ? await this.ctx.kernel.resolveUin(uid) : '';
       const flag = 'group|' + item.seq + '|' + item.type + '|' + ((item.group && item.group.groupCode) || '');
+      if (this.ctx.state.groupNotices.has(flag)) continue;
       this.ctx.state.groupNotices.set(flag, item);
       this.ctx.state.emit({
         type: 'request',
         request: {
           kind: 'group',
-          time: Math.floor(Date.now() / 1000),
+          time: Number(item.notifyTime || item.msgTime || item.time) || Math.floor(Date.now() / 1000),
           scene: 'group',
           peer: { id: String((item.group && item.group.groupCode) || '') },
           user: { id: uin, uid },

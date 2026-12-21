@@ -92,10 +92,12 @@ class SessionDomain {
     state.uidByUin.clear();
     state.groupsSeen.clear();
     state.memberListCache.clear();
+    state.memberListPending.clear();
     state.memberWarmAt.clear();
     state.groupListCache = null;
     state.friendRequests.clear();
     state.groupNotices.clear();
+    state.noticeSeen.clear();
     if (state.metaTimer) clearTimeout(state.metaTimer);
     state.metaTimer = null;
     state.probe.accountSwitches = (state.probe.accountSwitches || 0) + 1;
@@ -208,6 +210,9 @@ class SessionDomain {
         onRecvMsg(messages) {
           if (!active() || !Array.isArray(messages)) return;
           for (const message of messages) self.ctx.kernel.onNativeMessage(message);
+        },
+        onMsgRecall(chatType, peerUid, seq) {
+          if (active()) self.ctx.kernel.onMessageRecall(chatType, peerUid, seq);
         },
         onRichMediaDownloadComplete(info) {
           if (active()) self.ctx.kernel.onRichMediaDownloadComplete(info);

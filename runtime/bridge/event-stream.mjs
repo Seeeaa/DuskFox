@@ -1,3 +1,4 @@
+import { withTimeout } from './kernel/shared.cjs';
 import { normalizeMessage } from './kernel/elements.cjs';
 
 export function createEventStream(kernel, logger, note, capacity = 8192) {
@@ -12,7 +13,7 @@ export function createEventStream(kernel, logger, note, capacity = 8192) {
     if (native.type === 'message') {
       // @ 段要数字 QQ 号；先把群成员表预热好，否则新群第一条 @ 会退化成 uid。
       if (typeof kernel.warmGroup === 'function') {
-        await kernel.warmGroup(native.native).catch(() => { });
+        await withTimeout(Promise.resolve().then(() => kernel.warmGroup(native.native)), 250, 'event-member-warm').catch(() => {});
       }
       if (!current()) return;
       const normalized = normalize(native.native);
@@ -85,10 +86,13 @@ export function createEventStream(kernel, logger, note, capacity = 8192) {
   return {
     get cursor() { return cursor; },
     get size() { return ring.length; },
-    after(after) {
+    after(after, limit = 256) {
       const oldest = ring.length ? ring[0].cursor : cursor + 1;
       const lost = Math.max(0, oldest - after - 1);
-      return { cursor, events: ring.filter(item => item.cursor > after), ...(lost ? { lost } : {}) };
+      const events = ring.filter(item => item.cursor > after).slice(0, limit);
+      const delivered = events.length ? events[events.length - 1].cursor : after;
+      return { cursor, oldest_cursor: oldest, delivered_cursor: delivered,
+        has_more: delivered < cursor, events, ...(lost ? { lost, gap: { from: after + 1, to: oldest - 1, lost } } : {}) };
     },
     ingest(event) {
       if (!['message', 'notice', 'request'].includes(event?.type)) return;

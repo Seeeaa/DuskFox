@@ -10,6 +10,7 @@ import { createLoginPump } from './login-pump.mjs';
 import { createAccountRoutes } from './routes/account.mjs';
 import { createSessionRoutes } from './routes/session.mjs';
 import { createSimulatorRoutes } from './routes/simulator.mjs';
+import { createHistoryRoutes } from './routes/history.mjs';
 import { createDeviceRoutes } from './routes/device.mjs';
 export { toOb11Segments } from './kernel/elements.cjs';
 
@@ -34,6 +35,7 @@ export function createBridgeServer(options) {
     ...createSessionRoutes(context),
     ...createAccountRoutes(context),
     ...createDeviceRoutes(context),
+    ...createHistoryRoutes(context),
     ...(kernel.mode === 'sim' ? createSimulatorRoutes(context) : []),
   ]);
   routes.set('GET /api/outbound/config', async ({ send }) => {
@@ -49,7 +51,7 @@ export function createBridgeServer(options) {
   const server = http.createServer((request, response) => {
     const receivedAt = Date.now();
     const url = new URL(request.url ?? '/', 'http://localhost');
-    const ownedQuery = /^\/api\/(media|message|forward)(\/|$)/.test(url.pathname);
+    const ownedQuery = /^\/api\/(media|message|forward|history)(\/|$)/.test(url.pathname);
     const queryAccount = String(kernel.uin || '');
     const queryGeneration = Number(kernel.state?.accountGeneration || 0);
     const send = (status, value, afterFinish) => {
@@ -74,7 +76,7 @@ export function createBridgeServer(options) {
       const supplied = Buffer.from(String(request.headers.authorization ?? '').replace(/^Bearer\s+/i, ''));
       const authorized = supplied.length === expectedToken.length && crypto.timingSafeEqual(supplied, expectedToken);
       if (!authorized && !(kernel.mode === 'sim' && url.pathname.startsWith('/sim/'))) return send(401, { error: 'unauthorized' });
-      if (/^\/api\/(media|message|forward)(\/|$)/.test(url.pathname)) {
+      if (/^\/api\/(media|message|forward|history)(\/|$)/.test(url.pathname)) {
         const expected = request.headers['x-duskfox-account'];
         const generation = request.headers['x-duskfox-account-generation'];
         const expectedInstance = request.headers['x-duskfox-instance'];

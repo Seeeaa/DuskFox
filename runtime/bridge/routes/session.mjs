@@ -106,7 +106,10 @@ export function createSessionRoutes(context) {
     ["GET /api/events", async ({ url, request, body, send }) => {
 
       const after = Number(url.searchParams.get('after') ?? 0);
-      return send(200, { ...stream.after(after), instance });
+      const limit = Number(url.searchParams.get('limit') || 256);
+      if (!Number.isSafeInteger(after) || after < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 1024)
+        return send(400, { code: 'BRIDGE_BAD_REQUEST', error: 'after/limit 无效' });
+      return send(200, { ...stream.after(after, limit), instance });
 
     }]
   ]);

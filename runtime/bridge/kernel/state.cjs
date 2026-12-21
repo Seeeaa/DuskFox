@@ -66,11 +66,13 @@ function createNativeState() {
   /** uin -> uid，来自好友列表；私聊发送必须用 uid。 */
   state.uidByUin = new Map();
   /** 群列表事件缓存（NapCat 通过事件等待 getGroupList 的结果）。 */
+  state.noticeSeen = new Map();
   state.groupListCache = null;
   /** 群号 -> 群名：内核不推列表时用它兜底（群名可能为空）。 */
   state.groupsSeen = new Map();
   /** 群号 -> { at, list }：群成员列表缓存（getAllMemberList 一次 126 项，别每次都拉）。 */
   state.memberListCache = new Map();
+  state.memberListPending = new Map();
   /** 群号 -> 上次预热时间：避免每条消息都拉成员表。 */
   state.memberWarmAt = new Map();
   /** 本次登录的起始时间（毫秒），落盘以便重启后仍显示连续在线时长。 */

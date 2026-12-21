@@ -1,5 +1,6 @@
 'use strict';
 /** Explicit domain instance. Shared data lives in ctx.state; cross-domain calls use ctx.kernel. */
+const { CODES, BridgeError } = require('./errors.cjs');
 const { withTimeout, peerKey } = require('./shared.cjs');
 
 class GroupsDomain {
@@ -194,11 +195,27 @@ class GroupsDomain {
   }
 
   async rawMemberArray(groupId) {
+    const key = String(groupId);
+    const state = this.ctx.state;
+    const cached = state.memberListCache.get(key);
+    if (cached && Date.now() - cached.at < 60_000) return cached.list;
+    const existing = state.memberListPending.get(key);
+    if (existing) return existing;
+    if (state.memberListPending.size >= 4) throw new BridgeError(CODES.INTERNAL, 'MEMBER_QUERY_BUSY: 成员查询并发已满', { statusCode: 429 });
+    const generation = state.accountGeneration;
+    const pending = this.loadMemberArray(groupId, generation).finally(() => {
+      if (state.memberListPending.get(key) === pending) state.memberListPending.delete(key);
+    });
+    state.memberListPending.set(key, pending);
+    return pending;
+  }
+  async loadMemberArray(groupId, generation) {
     const cacheKey = String(groupId);
     const cached = this.ctx.state.memberListCache.get(cacheKey);
     if (cached && Date.now() - cached.at < 60_000) return cached.list;
     const session = this.ctx.state.session || this.ctx.kernel.requireSession();
     const result = await withTimeout(session.getGroupService().getAllMemberList(String(groupId), false), 8000, 'getAllMemberList');
+    if (generation !== this.ctx.state.accountGeneration) throw new BridgeError(CODES.ACCOUNT_SWITCHED, '成员查询期间账号已变化');
     const core = result && typeof result === 'object' ? (result.result ?? result) : result;
     const infos = core && typeof core === 'object' ? core.infos : null;
     const ids = core && typeof core === 'object' ? core.ids : null;

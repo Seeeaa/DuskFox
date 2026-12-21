@@ -1,4 +1,6 @@
 'use strict';
+const { NoticesDomain } = require('./kernel/notices.cjs');
+const { HistoryDomain } = require('./kernel/history.cjs');
 const { ContactsDomain } = require('./kernel/contacts.cjs');
 const { DiagnosticsDomain } = require('./kernel/diagnostics.cjs');
 const { DeviceDomain } = require('./kernel/device.cjs');
@@ -27,6 +29,8 @@ class NativeKernel {
     this.state.timing = new OutboundTiming();
     this.domains = {};
     const ctx = Object.freeze({ kernel: this, state: this.state, options });
+    this.domains.notices = new NoticesDomain(ctx);
+    this.domains.history = new HistoryDomain(ctx);
     this.domains.contacts = new ContactsDomain(ctx);
     this.domains.diagnostics = new DiagnosticsDomain(ctx);
     this.domains.device = new DeviceDomain(ctx);
@@ -54,6 +58,9 @@ class NativeKernel {
     }
   }
 
+  onMessageRecall(...args) { return this.domains.notices.recall(...args); }
+  get historySupported() { return this.domains.history.supported; }
+  historyPage(input) { return this.domains.history.page(input); }
   get uin() { return this.state.uin; }
   get nick() { return this.state.nick; }
   get avatar() { return this.state.avatar; }
