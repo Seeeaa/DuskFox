@@ -60,7 +60,7 @@ export class BridgeTransport {
     if (this.token) headers.authorization = `Bearer ${this.token}`;
     if (body !== undefined) headers['content-type'] = 'application/json';
     if (request) headers['x-duskfox-deadline'] = String(request.deadline);
-    const owner = request || (/^\/api\/(media|message|forward)(\?|\/|$)/.test(path) ? this.ownership?.() : undefined);
+    const owner = request || (/^\/api\/(media|message|forward|history)(\?|\/|$)/.test(path) ? this.ownership?.() : undefined);
     if (owner?.account) headers['x-duskfox-account'] = owner.account;
     if (owner?.instance) headers['x-duskfox-instance'] = owner.instance;
     if (owner?.nativeGeneration !== undefined) headers['x-duskfox-account-generation'] = String(owner.nativeGeneration);

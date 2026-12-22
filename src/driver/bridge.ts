@@ -39,9 +39,10 @@ export class BridgeDriver implements AccountDriver {
       phase: runtime.phase,
       mode: runtime.bridgeObservedAt === null ? null : runtime.simulated ? 'sim' : 'native',
       pid: runtime.bridgePid,
-      eventStream: { cursor: runtime.cursor, pollFailures: runtime.pollFailures },
+      eventStream: { cursor: runtime.cursor, pollFailures: runtime.pollFailures, lost: runtime.eventLost, lastGap: runtime.eventLastGap },
     };
   }
+  historyPage(query: import('./types.ts').HistoryQuery) { return this.#operations.historyPage(query); }
   readonly device: BridgeDevice;
   #statusTimer: ReturnType<typeof setInterval> | null = null;
   #eventTimer: ReturnType<typeof setInterval> | null = null;

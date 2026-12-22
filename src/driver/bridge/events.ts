@@ -151,6 +151,7 @@ export class BridgeEvents {
             continue;
           if (eventCursor > this.state.cursor + 1) {
             const from = this.state.cursor + 1;
+            this.#recordGap(from, eventCursor - 1);
             this.state.context.logger.warn('driver:bridge', `EVENT_GAP: ${from}..${eventCursor - 1}（${eventCursor - from} 条不可恢复；运行时只有内存环）`);
           }
           this.deliverEvent(data);
@@ -169,6 +170,7 @@ export class BridgeEvents {
           // Nothing left to deliver, but the server knows of newer events: the
           // ring dropped them. Advance and say so, instead of looping forever.
           this.state.context.logger.warn('driver:bridge', `EVENT_GAP: ${this.state.cursor + 1}..${serverCursor}（${serverCursor - this.state.cursor} 条），缓冲区已清理，无法补拉`);
+          this.#recordGap(this.state.cursor + 1, serverCursor);
           this.state.cursor = serverCursor;
           await this.#saveCursor();
           return;
@@ -196,6 +198,11 @@ export class BridgeEvents {
     finally {
       this.state.eventPolling = false;
     }
+  }
+  #recordGap(from: number, to: number): void {
+    if (to < from) return;
+    this.state.eventLost += to - from + 1;
+    this.state.eventLastGap = { from, to, at: Date.now() };
   }
   deliverEvent(data: Record<string, unknown>): void {
     if (data.self_id !== undefined && String(data.self_id) !== this.state.status.uin) {
@@ -280,9 +287,10 @@ export class BridgeEvents {
     const groupId = String(data.group_id ?? '');
     const userId = String(data.user_id ?? data.operator_id ?? '');
     const scene: 'private' | 'group' = groupId ? 'group' : 'private';
-    const peer = { id: groupId || userId };
+    const peer = { id: groupId || String(data.peer_id || userId) };
     const user = { id: userId };
     const map: Record<string, AccountNotice['kind']> = {
+      friend_add: 'friend_add',
       friend_recall: 'friend_recall',
       group_recall: 'group_recall',
       group_increase: 'group_increase',

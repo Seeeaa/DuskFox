@@ -36,6 +36,8 @@ export class RuntimeState {
   eventPolling = false;
   /** 连续事件轮询失败次数：进入状态与日志，别让断流伪装成在线。 */
   pollFailures = 0;
+  eventLost = 0;
+  eventLastGap: { from: number; to: number; at: number } | null = null;
   lastError = '';
   loginMode: 'active' | 'passive' | 'unknown' = 'unknown';
   /** Native phase reported by the runtime (waiting_login, scan_qr, ...). */

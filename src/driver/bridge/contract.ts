@@ -67,5 +67,9 @@ export interface BridgeEventEnvelope {
   readonly instance?: string;
   /** How many events were dropped by the runtime ring since `after`. */
   readonly lost?: number;
+  readonly oldest_cursor?: number;
+  readonly delivered_cursor?: number;
+  readonly has_more?: boolean;
+  readonly gap?: { readonly from: number; readonly to: number; readonly lost: number };
   readonly events?: Array<{ readonly cursor?: number; readonly data?: Record<string, unknown> }>;
 }

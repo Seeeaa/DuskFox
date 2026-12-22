@@ -251,6 +251,20 @@ export class BridgeOperations {
      * already evicted the message. Contract v1 runtimes cannot answer this
      * (their message ids are sequence numbers), so they return null.
      */
+  async historyPage(query: import('../types.ts').HistoryQuery): Promise<import('../types.ts').HistoryPage> {
+    if (!this.state.caps.history) throw new DriverError(DRIVER_CODES.UNSUPPORTED, '当前 bridge 不支持历史查询');
+    const account = this.state.accountOwner;
+    const generation = this.state.accountGeneration;
+    const parameters = new URLSearchParams({ scene: query.scene, peer_id: query.peerId, limit: String(query.limit ?? 20) });
+    if (query.anchor) parameters.set('anchor', query.anchor);
+    if (query.anchorSeq) parameters.set('anchor_seq', query.anchorSeq);
+    if (query.includeAnchor) parameters.set('include_anchor', '1');
+    const page = await this.transport.request<{ messages: Record<string, unknown>[]; anchor: string; has_more: boolean }>(`/api/history?${parameters}`);
+    if (account !== this.state.accountOwner || generation !== this.state.accountGeneration)
+      throw new DriverError(DRIVER_CODES.ACCOUNT_SWITCHED, '历史查询期间账号已变化');
+    const messages = page.messages.map(data => this.events.toMessage(data, true)).filter((item): item is InboundMessage => item !== null);
+    return { messages, anchor: page.anchor, hasMore: page.has_more === true };
+  }
   async fetchMessage(nativeId: string, peer?: { scene: 'private' | 'group'; peerId: string }): Promise<InboundMessage | null> {
     if (this.state.contract < 2)
       return null;

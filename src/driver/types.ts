@@ -47,6 +47,7 @@ export interface SendCompatibility {
 }
 
 export interface Capabilities {
+  readonly history: boolean;
   readonly send_contract?: SendContractCapabilities;
   readonly device?: DeviceCapabilities;
   readonly privateMessage: boolean;
@@ -156,6 +157,7 @@ export function deriveLegacyCapabilities(caps: Capabilities): void {
 
 export function capabilityMap(values: Partial<Capabilities>): Capabilities {
   const base: Capabilities = {
+    history: false,
     privateMessage: false,
     groupMessage: false,
     send: { ...NO_SEGMENTS },
@@ -291,11 +293,26 @@ export interface DriverDiagnostics {
   readonly phase: string;
   readonly mode: 'native' | 'sim' | null;
   readonly pid: number | null;
-  readonly eventStream: { readonly cursor: number; readonly pollFailures: number };
+  readonly eventStream: { readonly cursor: number; readonly pollFailures: number; readonly lost: number; readonly lastGap: { readonly from: number; readonly to: number; readonly at: number } | null };
+}
+
+export interface HistoryQuery {
+  readonly scene: 'private' | 'group';
+  readonly peerId: string;
+  readonly anchor?: string;
+  readonly anchorSeq?: string;
+  readonly limit?: number;
+  readonly includeAnchor?: boolean;
+}
+export interface HistoryPage {
+  readonly messages: readonly InboundMessage[];
+  readonly anchor: string;
+  readonly hasMore: boolean;
 }
 
 /** Contract every account backend implements. */
 export interface AccountDriver {
+  historyPage?(query: HistoryQuery): Promise<HistoryPage>;
   diagnostics?(): DriverDiagnostics;
   sendCompatibility?(): SendCompatibility;
   createSendContext?(deadline: number): SendRequestContext;
