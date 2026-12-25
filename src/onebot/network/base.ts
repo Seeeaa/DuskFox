@@ -10,6 +10,7 @@ export type ConnectionStatus = 'stopped' | 'starting' | 'listening' | 'connectin
 
 /** Snapshot consumed by the console network page. */
 export interface ConnectionInfo {
+  readonly delivery?: { readonly queued: number; readonly sent: number; readonly failed: number; readonly dropped: number; readonly inFlight: boolean };
   readonly kind: NetworkKind;
   readonly id: string;
   readonly name: string;

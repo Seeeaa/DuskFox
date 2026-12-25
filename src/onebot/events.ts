@@ -91,25 +91,28 @@ export function buildMessageEvent(message: InboundMessage, ctx: EventContext): O
 
 /** Notice event, or a lifecycle meta event for session transitions. */
 export function buildNoticeEvent(notice: AccountNotice, ctx: EventContext): Ob11EventBase | null {
+  const noticeEvent = (extra: Record<string, unknown>) => base(ctx, 'notice', extra, messageTimestamp(notice.time, Math.floor(Date.now() / 1000)));
+  const rawId = String(notice.detail?.message_id || '');
+  const recalledId = rawId && rawId !== '0' ? ctx.messageIds.register(rawId, notice.scene, notice.peer.id) : 0;
   const groupId = Number(notice.peer.id) || 0;
   const userId = Number(notice.user.id) || 0;
   switch (notice.kind) {
     case 'friend_recall':
-      return base(ctx, 'notice', {
+      return noticeEvent( {
         notice_type: 'friend_recall',
         user_id: userId,
-        message_id: Number(notice.detail?.message_id ?? 0),
+        message_id: recalledId,
       });
     case 'group_recall':
-      return base(ctx, 'notice', {
+      return noticeEvent( {
         notice_type: 'group_recall',
         group_id: groupId,
         user_id: userId,
         operator_id: Number(notice.detail?.operator_id ?? userId),
-        message_id: Number(notice.detail?.message_id ?? 0),
+        message_id: recalledId,
       });
     case 'group_increase':
-      return base(ctx, 'notice', {
+      return noticeEvent( {
         notice_type: 'group_increase',
         sub_type: String(notice.detail?.sub_type ?? 'approve'),
         group_id: groupId,
@@ -117,7 +120,7 @@ export function buildNoticeEvent(notice: AccountNotice, ctx: EventContext): Ob11
         user_id: userId,
       });
     case 'group_decrease':
-      return base(ctx, 'notice', {
+      return noticeEvent( {
         notice_type: 'group_decrease',
         sub_type: String(notice.detail?.sub_type ?? 'leave'),
         group_id: groupId,
@@ -125,14 +128,14 @@ export function buildNoticeEvent(notice: AccountNotice, ctx: EventContext): Ob11
         user_id: userId,
       });
     case 'group_admin':
-      return base(ctx, 'notice', {
+      return noticeEvent( {
         notice_type: 'group_admin',
         sub_type: String(notice.detail?.sub_type ?? 'set'),
         group_id: groupId,
         user_id: userId,
       });
     case 'group_ban':
-      return base(ctx, 'notice', {
+      return noticeEvent( {
         notice_type: 'group_ban',
         sub_type: String(notice.detail?.sub_type ?? 'ban'),
         group_id: groupId,
@@ -141,7 +144,7 @@ export function buildNoticeEvent(notice: AccountNotice, ctx: EventContext): Ob11
         duration: Number(notice.detail?.duration ?? 0),
       });
     case 'group_upload':
-      return base(ctx, 'notice', {
+      return noticeEvent( {
         notice_type: 'group_upload',
         group_id: groupId,
         user_id: userId,
@@ -164,18 +167,19 @@ export function buildNoticeEvent(notice: AccountNotice, ctx: EventContext): Ob11
  * The `flag` always carries the runtime's own handle, so approving still works.
  */
 export function buildRequestEvent(request: AccountRequest, ctx: EventContext): Ob11EventBase {
+  const requestEvent = (extra: Record<string, unknown>) => base(ctx, 'request', extra, messageTimestamp(request.time, Math.floor(Date.now() / 1000)));
   const userId = Number(request.user.id) || 0;
   const uid = request.user.uid ?? '';
   const identity = { user_id: userId, ...(userId === 0 && uid ? { uid } : {}) };
   if (request.kind === 'friend') {
-    return base(ctx, 'request', {
+    return requestEvent( {
       request_type: 'friend',
       ...identity,
       comment: request.comment,
       flag: request.flag,
     });
   }
-  return base(ctx, 'request', {
+  return requestEvent( {
     request_type: 'group',
     sub_type: String(request.detail?.sub_type ?? 'add'),
     group_id: Number(request.peer.id) || 0,

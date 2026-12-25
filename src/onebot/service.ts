@@ -32,6 +32,7 @@ export interface OneBotServiceOptions {
   readonly version: string;
   /** 消息 id 窗口的持久化文件；留空则只保存在内存里，重启后无法反查。 */
   readonly stateFile?: string;
+  readonly mediaCacheDir?: string;
 }
 
 /**
@@ -102,7 +103,7 @@ export class OneBotService {
     this.#driver = options.driver;
     this.#stats = options.stats;
     this.#version = options.version;
-    this.media = new MediaAccess(options.config, options.driver, options.logger);
+    this.media = new MediaAccess(options.config, options.driver, options.logger, options.mediaCacheDir);
     this.registry = createActionRegistry(options.logger);
     // 两个窗口可以不同，但都从配置读取，逐出行为相同。
     this.messages = new MessageStore(options.config.onebot.messageStoreWindow);

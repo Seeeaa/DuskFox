@@ -5,55 +5,8 @@ import { ActionError, RETCODE } from '../types.ts';
 import { formatMessage, parseMessage, toCqString } from '../segments.ts';
 import type { OutboundMessage, Scene, Segment } from '../../core/model.ts';
 import { mediaReference, parseMediaReference, type MediaKind } from '../media.ts';
-import { messageIdentityFields, prepareMessageSegments, messageTimestamp } from '../message-fields.ts';
+import { messageIdentityFields, prepareMessageSegments, messageTimestamp, shapeMessage } from '../message-fields.ts';
 import { driverErrorCode, DRIVER_CODES } from '../../driver/errors.ts';
-
-interface MessageShape {
-  readonly ob11Id: number;
-  readonly nativeId: string;
-  readonly nativeSeq?: string;
-  readonly selfId: number;
-  readonly scene: Scene;
-  readonly peerId: string;
-  readonly peerName?: string;
-  readonly senderId: string;
-  readonly senderName?: string;
-  readonly senderCard?: string;
-  readonly senderRole?: 'owner' | 'admin' | 'member';
-  readonly time: number;
-  readonly segments: readonly Segment[];
-  readonly format: 'array' | 'string';
-}
-
-/** The exact payload `get_msg` returns, whether from the window or the runtime. */
-function shapeMessage(input: MessageShape, context?: ActionContext): Record<string, unknown> {
-  const segments = prepareMessageSegments(input, context);
-  return {
-    // NapCat 的 get_msg 返回的是完整 message 事件形状，框架会直接把它当事件消费，
-    // 只给 8 个字段会让读 post_type/self_id/sub_type 的插件拿不到值。
-    post_type: 'message',
-    self_id: input.selfId,
-    ...messageIdentityFields({ messageId: input.ob11Id, nativeSeq: input.nativeSeq }),
-    message_type: input.scene,
-    sub_type: input.scene === 'group' ? 'normal' : 'friend',
-    ...(input.scene === 'group'
-      ? { group_id: Number(input.peerId) || 0, user_id: Number(input.senderId) || 0,
-        ...(input.peerName ? { group_name: input.peerName } : {}) }
-      : { user_id: Number(input.peerId) || 0 }),
-    sender: {
-      user_id: Number(input.senderId) || 0,
-      nickname: input.senderName ?? '',
-      ...(input.senderCard ? { card: input.senderCard } : {}),
-      ...(input.senderRole ? { role: input.senderRole } : {}),
-    },
-    time: messageTimestamp(input.time, Math.floor(Date.now() / 1000)),
-    font: 14,
-    // 与 message 的实际序列化格式保持一致。
-    message_format: input.format,
-    message: formatMessage(segments, input.format),
-    raw_message: toCqString(segments),
-  };
-}
 
 interface SendParams {
   readonly message_type?: 'private' | 'group';
