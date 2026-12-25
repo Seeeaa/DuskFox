@@ -4,6 +4,8 @@ import nodemailer from 'nodemailer';
 import { Type, type Static } from '@sinclair/typebox';
 import { normalise, writeJsonAtomic } from './core/config.ts';
 import type { Logger } from './core/logger.ts';
+import type { AccountStatus } from './core/model.ts';
+import { formatErrorDetail } from './core/error-detail.ts';
 
 const Schema = Type.Object({
   host: Type.String({ default: '' }),
@@ -28,6 +30,10 @@ export class SmtpNotifications {
   #lastOnline: boolean | null = null;
   #offlineTimer: NodeJS.Timeout | null = null;
   #lastErrorAt = 0;
+  #lastStatus: AccountStatus | undefined;
+  #lastOnlineAt = 0;
+  #offlineSince = 0;
+  #lastErrorContext: { at: number; module: string; detail: string } | undefined;
 
   constructor(configDir: string, logger: Logger) {
     this.#file = path.join(configDir, 'notify.json');
@@ -55,7 +61,9 @@ export class SmtpNotifications {
     await this.#send('DuskFox 测试邮件', 'SMTP 配置可用。此邮件由控制台手动发送。');
   }
 
-  state(online: boolean): void {
+  state(online: boolean, status?: AccountStatus): void {
+    if (status) this.#lastStatus = { ...status };
+    if (online) this.#lastOnlineAt = Date.now();
     if (this.#lastOnline === null) {
       this.#lastOnline = online;
       return;
@@ -65,21 +73,57 @@ export class SmtpNotifications {
     if (this.#offlineTimer) clearTimeout(this.#offlineTimer);
     this.#offlineTimer = null;
     if (online) {
-      if (this.#settings.online) void this.#deliver('账号上线', 'QQ 消息会话已连接。');
+      if (this.#settings.online) void this.#deliver('账号上线', `QQ 消息会话已连接。\n${this.#statusText()}`);
       return;
     }
+    this.#offlineSince = Date.now();
     if (this.#settings.offline) {
       this.#offlineTimer = setTimeout(() => {
-        if (!this.#lastOnline) void this.#deliver('账号掉线', 'QQ 消息会话已断开超过 30 秒。');
+        if (!this.#lastOnline) void this.#deliver('账号掉线', this.#offlineText());
       }, 30_000);
       this.#offlineTimer.unref?.();
     }
   }
 
-  runtimeError(message: string): void {
+  runtimeError(error: unknown, module = 'runtime', at = Date.now()): void {
+    const detail = formatErrorDetail(error);
+    this.#lastErrorContext = { at, module, detail };
     if (!this.#settings.error || Date.now() - this.#lastErrorAt < 600_000) return;
     this.#lastErrorAt = Date.now();
-    void this.#deliver('运行错误', message.slice(0, 500));
+    const summary = detail.split(/\r?\n/).find(line => line.trim())?.slice(0, 120) ?? '无具体错误内容';
+    void this.#deliver(`运行错误 [${module}] ${summary}`, [
+      `模块：${module}`, `发生时间：${new Date(at).toISOString()}`,
+      this.#statusText(), '', '完整错误内容：', detail,
+    ].join('\n'));
+  }
+
+  #statusText(): string {
+    const status = this.#lastStatus;
+    const flag = (value: boolean | undefined): string => value === undefined ? '未提供' : value ? '是' : '否';
+    return [
+      `账号：${status?.uin || '尚未确认'}`,
+      `昵称：${status?.nick || '未提供'}`,
+      `账号状态：${status?.state || '未知'}`,
+      `QQ 在线：${flag(status?.online ?? this.#lastOnline ?? undefined)}`,
+      `会话状态：${status?.sessionState || '未提供'}`,
+      `桥接可达：${flag(status?.bridgeReachable)}`,
+      `消息服务就绪：${flag(status?.messageReady)}`,
+      `状态说明：${status?.detail?.trim() || '上游未提供具体错误内容。'}`,
+      ...(this.#lastOnlineAt ? [`最后观察到在线：${new Date(this.#lastOnlineAt).toISOString()}`] : []),
+    ].join('\n');
+  }
+
+  #offlineText(): string {
+    const recent = this.#lastErrorContext;
+    return [
+      'QQ 消息会话已断开超过 30 秒。',
+      `断开检测时间：${new Date(this.#offlineSince).toISOString()}`,
+      `持续时间：${Math.floor((Date.now() - this.#offlineSince) / 1000)} 秒`,
+      this.#statusText(),
+      ...(recent && Date.now() - recent.at <= 300_000 ? [
+        '', `最近运行错误：[${recent.module}] ${new Date(recent.at).toISOString()}`, recent.detail,
+      ] : []),
+    ].join('\n');
   }
 
   stop(): void {
@@ -92,7 +136,7 @@ export class SmtpNotifications {
       await this.#send(`DuskFox · ${subject}`, content);
       this.#logger.info('notify', `${subject}邮件已发送`);
     } catch (error) {
-      this.#logger.warn('notify', `${subject}邮件发送失败：${mailErrorCode(error)}`);
+      this.#logger.warn('notify', `${subject}邮件发送失败：${mailErrorDetail(error)}`);
     }
   }
 
@@ -118,4 +162,8 @@ export class SmtpNotifications {
 export function mailErrorCode(error: unknown): string {
   if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') return error.code;
   return 'SMTP_ERROR';
+}
+
+export function mailErrorDetail(error: unknown): string {
+  return `[${mailErrorCode(error)}] ${formatErrorDetail(error)}`;
 }

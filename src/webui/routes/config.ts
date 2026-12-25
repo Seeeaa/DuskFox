@@ -2,7 +2,7 @@ import type { Router } from '../http.ts';
 import { HttpError, sendAttachment, sendJson } from '../http.ts';
 import type { WebuiContext } from '../context.ts';
 import { ConfigError } from '../../core/config.ts';
-import { mailErrorCode } from '../../notify.ts';
+import { mailErrorDetail } from '../../notify.ts';
 
 /** Map config validation failures to 400 with the field paths attached. */
 function asHttpError(error: unknown): never {
@@ -29,7 +29,7 @@ export function registerConfigRoutes(router: Router, context: WebuiContext): voi
     try {
       await context.notifications.test();
     } catch (error) {
-      throw new HttpError(502, `邮件发送失败：${mailErrorCode(error)}。请检查主机、端口、TLS 与授权码。`);
+      throw new HttpError(502, `邮件发送失败：${mailErrorDetail(error)}`);
     }
     sendJson(res, 200, { ok: true });
   });

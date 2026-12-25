@@ -1,3 +1,7 @@
+import fs from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { MediaFileCache } from './media-cache.ts';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { hostname } from 'node:os';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -6,7 +10,7 @@ import type { ConfigStore } from '../core/config.ts';
 import type { Logger } from '../core/logger.ts';
 import type { Segment } from '../core/model.ts';
 import type { AccountDriver, MediaPayload } from '../driver/types.ts';
-import { DriverError, DRIVER_CODES } from '../driver/errors.ts';
+import { DriverError, DRIVER_CODES, driverErrorCode } from '../driver/errors.ts';
 
 export type MediaKind = 'image' | 'record' | 'file' | 'video';
 export interface MediaReference {
@@ -71,15 +75,17 @@ export class MediaAccess {
   readonly #pending = new Map<string, Promise<MediaPayload>>();
   readonly #downloads = new Limiter(2, 16);
   readonly #responses = new Limiter(4, 32);
+  readonly #files: MediaFileCache;
   #boundHost = '';
   #boundPort = 0;
   #account = '';
   #generation = 0;
 
-  constructor(config: ConfigStore, driver: AccountDriver, logger: Logger) {
+  constructor(config: ConfigStore, driver: AccountDriver, logger: Logger, cacheDir?: string) {
     this.#config = config;
     this.#driver = driver;
     this.#logger = logger;
+    this.#files = new MediaFileCache(cacheDir);
   }
 
   bind(host: string, port: number): void {
@@ -91,7 +97,7 @@ export class MediaAccess {
   setAccount(next: string): void {
     const account = String(next || '').trim();
     if (!account || account === this.#account) return;
-    if (this.#account) { this.#pending.clear(); this.#generation++; }
+    if (this.#account) { this.#pending.clear(); this.#files.clear(); this.#generation++; }
     this.#account = account;
   }
 
@@ -230,10 +236,15 @@ export class MediaAccess {
     const ref = match?.[1] ? this.#fromTicket(match[1]) : null;
     if (!ref) { fail(403, '媒体链接无效'); return true; }
     try {
-      const media = await this.read(ref);
-      const bytes = Buffer.from(media.base64, 'base64');
-      if (!bytes.length) throw new Error('MEDIA_CONTENT_EMPTY: msg=' + ref.nativeId);
-      if (media.size > 0 && media.size !== bytes.length) throw new Error('MEDIA_CONTENT_INCOMPLETE: expected=' + media.size + ' actual=' + bytes.length);
+      const generation = this.#generation;
+      const lease = await this.#files.acquire(mediaReference(ref.nativeId, ref.kind, ref.selector, ref.account), () => this.read(ref));
+      const media = lease.media;
+      try {
+      if (generation !== this.#generation || ref.account !== this.#account) throw new DriverError(DRIVER_CODES.ACCOUNT_SWITCHED, '媒体请求所属账号已变化');
+      const handle = await fs.open(media.path, 'r');
+      const magic = Buffer.alloc(12);
+      try { await handle.read(magic, 0, 12, 0); } finally { await handle.close(); }
+      const bytes = magic;
       const ext = media.name.split('.').pop()?.toLowerCase() || '';
       // Preserve the original filename, while describing actual image bytes correctly.
       const imageMime = bytes.subarray(0, 6).toString('ascii').match(/^GIF8[79]a$/) ? 'image/gif'
@@ -245,33 +256,40 @@ export class MediaAccess {
         'content-disposition': "inline; filename*=UTF-8''" + encodeURIComponent(media.name || ref.kind),
         'accept-ranges': 'bytes',
         'cache-control': 'private, max-age=3600',
+        etag: media.etag,
       };
       let start = 0;
-      let end = bytes.length - 1;
+      let end = media.size - 1;
       let status = 200;
-      if (request.headers.range) {
-        const range = request.headers.range.match(/^bytes=(\d*)-(\d*)$/);
+      if (request.headers['if-none-match']?.split(',').map(value => value.trim()).includes(media.etag) && !request.headers.range) {
+        response.writeHead(304, headers); response.end(); return true;
+      }
+      const useRange = request.headers.range && (!request.headers['if-range'] || request.headers['if-range'] === media.etag);
+      if (useRange) {
+        const range = request.headers.range!.match(/^bytes=(\d*)-(\d*)$/);
         if (!range || (!range[1] && !range[2])) { fail(416, '无效的 Range'); return true; }
-        if (!range[1]) start = Math.max(0, bytes.length - Number(range[2]));
+        if (!range[1]) start = Math.max(0, media.size - Number(range[2]));
         else {
           start = Number(range[1]);
           if (range[2]) end = Math.min(end, Number(range[2]));
         }
-        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= bytes.length) {
-          response.writeHead(416, { 'content-range': 'bytes */' + bytes.length });
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= media.size) {
+          response.writeHead(416, { 'content-range': 'bytes */' + media.size });
           response.end();
           return true;
         }
         status = 206;
-        headers['content-range'] = 'bytes ' + start + '-' + end + '/' + bytes.length;
+        headers['content-range'] = 'bytes ' + start + '-' + end + '/' + media.size;
       }
       headers['content-length'] = end - start + 1;
       response.writeHead(status, headers);
-      response.end(request.method === 'HEAD' ? undefined : bytes.subarray(start, end + 1));
+      if (request.method === 'HEAD') response.end();
+      else await pipeline(createReadStream(media.path, { start, end }), response);
+      } finally { lease.release(); }
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       this.#logger.warn('onebot:media', detail);
-      if (!response.headersSent && !response.destroyed) fail(detail.includes('MEDIA_BUSY') ? 429 : detail.includes('MEDIA_NOT_READY') ? 409 : 502, detail);
+      if (!response.headersSent && !response.destroyed) fail(detail.includes('MEDIA_BUSY') ? 429 : ([DRIVER_CODES.ACCOUNT_MISMATCH, DRIVER_CODES.NOT_FOUND] as readonly string[]).includes(driverErrorCode(error)) ? 410 : driverErrorCode(error) === DRIVER_CODES.ACCOUNT_SWITCHED || detail.includes('MEDIA_NOT_READY') ? 409 : 502, detail);
     }
     return true;
   }

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { formatErrorDetail } from './error-detail.ts';
 import type { RuntimePaths } from './paths.ts';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -38,10 +39,10 @@ const MAX_LOG_MESSAGE = 2000;
  * 日志里绝不允许出现整段 base64（一张图 3MB 会把日志和磁盘打爆，控制台也没法读）。
  * 这里在写文件/标准输出/环形缓冲之前统一收口。
  */
-export function sanitizeLogMessage(msg: string): string {
+export function sanitizeLogMessage(msg: string, truncate = true): string {
   let out = msg.replace(DATA_URI, '[base64 omitted]');
   out = out.replace(BASE64_BLOB, (match) => '[base64 omitted ' + match.length + ' chars]');
-  return out.length > MAX_LOG_MESSAGE ? out.slice(0, MAX_LOG_MESSAGE) + '…（已截断，原长 ' + out.length + '）' : out;
+  return truncate && out.length > MAX_LOG_MESSAGE ? out.slice(0, MAX_LOG_MESSAGE) + '…（已截断，原长 ' + out.length + '）' : out;
 }
 
 const ANSI: Record<LogLevel, string> = { debug: '\u001b[90m', info: '\u001b[36m', warn: '\u001b[33m', error: '\u001b[31m' };
@@ -107,7 +108,7 @@ export class Logger {
   #ringSize: number;
   #keepDays: number;
   #ring: LogRecord[] = [];
-  #listeners = new Set<(record: LogRecord) => void>();
+  #listeners = new Set<(record: LogRecord, detail?: string) => void>();
   #queue: string[] = [];
   #flushing = false;
   #droppedSinceLastFlush = 0;
@@ -148,7 +149,7 @@ export class Logger {
   }
 
   /** Subscribe to every record that passes the level filter. */
-  onRecord(listener: (record: LogRecord) => void): () => void {
+  onRecord(listener: (record: LogRecord, detail?: string) => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   }
@@ -172,13 +173,13 @@ export class Logger {
   /** Log a caught error with its message; stack only in debug builds. */
   failure(module: string, msg: string, error: unknown): void {
     const detail = error instanceof Error ? error.message : String(error);
-    this.log('error', module, `${msg}: ${detail}`);
+    this.log('error', module, `${msg}: ${detail}`, `${msg}\n${formatErrorDetail(error)}`);
     if (error instanceof Error && error.stack && this.#level === 'debug') {
       this.log('debug', module, error.stack);
     }
   }
 
-  log(level: LogLevel, module: string, msg: string): void {
+  log(level: LogLevel, module: string, msg: string, detail?: string): void {
     if (RANK[level] < RANK[this.#level] || this.#closed) return;
     const now = new Date();
     const safe = sanitizeLogMessage(msg);
@@ -197,10 +198,10 @@ export class Logger {
     this.#burstCount = 0;
     this.#burstStartAt = now.getTime();
     this.#burstLastAt = now.getTime();
-    this.#write(level, module, safe, now);
+    this.#write(level, module, safe, now, level === 'error' ? sanitizeLogMessage(detail ?? msg, false) : undefined);
   }
 
-  #write(level: LogLevel, module: string, msg: string, now: Date): void {
+  #write(level: LogLevel, module: string, msg: string, now: Date, detail?: string): void {
     const safe = msg;
     const record: LogRecord = { time: stamp(now), level, module, msg: safe, ts: now.getTime() };
 
@@ -215,7 +216,7 @@ export class Logger {
 
     for (const listener of this.#listeners) {
       try {
-        listener(record);
+        listener(record, detail);
       } catch {
         // A broken subscriber must never break logging.
       }

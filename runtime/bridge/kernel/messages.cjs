@@ -3,12 +3,18 @@
 const { CHAT_PRIVATE, CHAT_GROUP, withTimeout, elementKind, messageList, replyId, parseReplyHandle, nativeForwardId } = require('./shared.cjs');
 const { rememberedAccount } = require('./meta.cjs');
 const { SEND_BUDGET, createSendContext, startSendContext, assertSendContext, sendStep, rootOf } = require('./timing.cjs');
+const { sendGroupImages, observeSendUpdate, observeUpload, observeSendError, cancelNativeSends } = require('./send-receipts.cjs');
 const { CODES, BridgeError, isTimeout } = require('./errors.cjs');
 
 class MessagesDomain {
   constructor(ctx) {
     this.ctx = ctx;
   }
+
+  observeSendUpdate(message) { observeSendUpdate(this.ctx, message); }
+  observeSendError(...args) { observeSendError(this.ctx, ...args); }
+  observeUpload(info, complete) { observeUpload(this.ctx, info, complete); }
+  cancelPendingSends(reason) { cancelNativeSends(this.ctx, reason); }
 
   /** An index is released only after both native content and metadata expire. */
   releaseMessageContext(id) {
@@ -113,6 +119,7 @@ class MessagesDomain {
 
   onNativeMessage(message) {
     if (!message || message.isImportMsg === true) return;
+    this.observeSendUpdate(message);
     // 任何真实入站消息都是"消息连接还活着"的证据。
     this.ctx.state.lastMsgAt = Date.now();
     const elements = Array.isArray(message.elements) ? message.elements : [];
@@ -395,21 +402,28 @@ class MessagesDomain {
     const peer = { chatType: scene === 'group' ? CHAT_GROUP : CHAT_PRIVATE, peerUid, guildId: '' };
     const wantedKinds = [...new Set(elements.map(elementKind))].filter(kind => kind && kind !== 'reply');
     const textHint = segments.filter(segment => segment?.type === 'text').map(segment => String(segment.data.text ?? '')).join('');
-    const watermark = await prepare(() => this.selfSeqWatermark(peer).catch(() => 0));
+    const groupImages = scene === 'group' && elements.some(element => element.picElement);
+    const watermark = groupImages ? 0 : await prepare(() => this.selfSeqWatermark(peer).catch(() => 0));
     const startedAtSeconds = Math.floor(Date.now() / 1000);
     this.ctx.state.timing.assertAllowed();
-    const result = await sendStep(this.ctx.state, request, SEND_BUDGET.submitMs, SEND_BUDGET.confirmMs,
-      () => this.ctx.state.msgService.sendMsg('0', peer, elements, new Map()), true);
-    if (!result || result.result !== 0) {
-      throw new BridgeError(CODES.SEND_FAILED, '原生发送被明确拒绝：' + JSON.stringify(result));
+    let result, record = null;
+    if (groupImages) {
+      const sent = await sendGroupImages(this.ctx, peer, elements, request);
+      result = { result: 0, msgId: String(sent.msgId) };
+      if (Array.isArray(sent.elements) && sent.elements.length) record = sent;
+    } else {
+      result = await sendStep(this.ctx.state, request, SEND_BUDGET.submitMs, SEND_BUDGET.confirmMs,
+        () => this.ctx.state.msgService.sendMsg('0', peer, elements, new Map()), true);
+      if (!result || result.result !== 0) {
+        throw new BridgeError(CODES.SEND_FAILED, '原生发送被明确拒绝：' + JSON.stringify(result));
+      }
+      if (!result.msgId) {
+        assertSendContext(this.ctx.state, request);
+        record = await this.confirmSentMessage(peer, watermark, wantedKinds, textHint, startedAtSeconds,
+          Math.min(root.deadline, Date.now() + SEND_BUDGET.confirmMs), request);
+      }
     }
     this.ctx.state.probe.sendResultKeys = Object.keys(result).slice(0, 12);
-    let record = null;
-    if (!result.msgId) {
-      assertSendContext(this.ctx.state, request);
-      record = await this.confirmSentMessage(peer, watermark, wantedKinds, textHint, startedAtSeconds,
-        Math.min(root.deadline, Date.now() + SEND_BUDGET.confirmMs), request);
-    }
     const messageId = String(result.msgId || record?.msgId || '');
     if (!messageId) throw new BridgeError(CODES.SEND_RESULT_UNKNOWN, 'QQ 已接受消息但无法唯一确认回执；请勿自动重试');
     if (String(this.ctx.state.uin) !== root.account || (this.ctx.state.accountGeneration || 0) !== root.generation) {

@@ -16,6 +16,7 @@ class DiagnosticsDomain {
     }
     return {
       ...this.ctx.state.probe,
+      pendingGroupImageSends: this.ctx.state.pendingNativeSends.size,
       loginListenerReady: this.ctx.state.listenerReady,
       messageListenerReady: Boolean(this.ctx.state.msgService),
       // 客户端各版本方法名不完全一样：把可用方法列出来，便于按实机能力降级。

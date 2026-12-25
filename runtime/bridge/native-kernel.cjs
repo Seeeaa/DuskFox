@@ -140,6 +140,13 @@ class NativeKernel {
   getForward(...args) { return this.domains.media.getForward(...args); }
   onRichMediaDownloadComplete(...args) { return this.domains.media.onRichMediaDownloadComplete(...args); }
   downloadRichMedia(...args) { return this.domains.media.downloadRichMedia(...args); }
+  onMessageUpdated(messages) {
+    for (const message of Array.isArray(messages) ? messages : []) this.domains.messages.observeSendUpdate(message);
+  }
+  onNativeSendError(...args) { return this.domains.messages.observeSendError(...args); }
+  onNativeUploadProgress(info) { return this.domains.messages.observeUpload(info, false); }
+  onNativeUploadComplete(info) { return this.domains.messages.observeUpload(info, true); }
+  cancelPendingSends(reason) { return this.domains.messages.cancelPendingSends(reason); }
   onNativeMessage(...args) { return this.domains.messages.onNativeMessage(...args); }
   cacheMessage(...args) { return this.domains.messages.cacheMessage(...args); }
   getMessage(...args) { return this.domains.messages.getMessage(...args); }

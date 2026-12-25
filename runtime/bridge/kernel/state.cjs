@@ -49,6 +49,8 @@ function createNativeState() {
   state.forwardOwners = new Map();
   /** Original messages and expanded nodes retain their media elements for downloads. */
   state.nativeMessages = new Map();
+  /** Active group image sends matched by native correlation/message ID. */
+  state.pendingNativeSends = new Map();
   /** Referenced id -> source peer/root/sequence, even when the target was never received. */
   state.replySources = new Map();
   /** el:<elementId> / msg:<msgId> -> RichMedia 落盘路径：语音/图片下载完成时记下。 */

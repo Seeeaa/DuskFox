@@ -122,7 +122,7 @@ export class Application implements WebuiContext {
     await this.plugins.loadAll();
     this.#writeInstanceFile();
     const account = await this.driver.status();
-    this.notifications.state(account.online);
+    this.notifications.state(account.online, account);
     this.stats.ensureSession(account.onlineSince ?? 0);
     this.logger.info(
       'app',
@@ -384,9 +384,9 @@ export class Application implements WebuiContext {
   }
 
   #wireEvents(): void {
-    this.logger.onRecord((record) => {
+    this.logger.onRecord((record, detail) => {
       this.stream.send('log', record);
-      if (record.level === 'error' && record.module !== 'notify') this.notifications.runtimeError(`${record.module} 运行错误，请查看控制台日志。`);
+      if (record.level === 'error' && record.module !== 'notify') this.notifications.runtimeError(detail ?? record.msg, record.module, record.ts);
     });
     this.service.onEvent((event) => this.stream.send('event', event));
     this.config.onChange((change) => {
@@ -404,7 +404,7 @@ export class Application implements WebuiContext {
       // onlineSince 变化说明账号重新登录；离线时为 0，ensureSession 会忽略。
       this.stats.ensureSession(event.status.onlineSince ?? 0);
       this.service.updateAccount({ online: event.status.online, uin: event.status.uin });
-      this.notifications.state(event.status.online);
+      this.notifications.state(event.status.online, event.status);
       this.stream.send('status', event.status);
     });
     this.#events.on('message', (event) => {

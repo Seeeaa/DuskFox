@@ -59,6 +59,7 @@ class SessionDomain {
      * 重登/换号/断开后必须走这里，下一次 attach 才会重新装监听。
      */
   invalidateBinding() {
+    this.ctx.kernel.cancelPendingSends('原生消息绑定已失效，已提交发送的结果未知');
     this.ctx.state.messageBinding = null;
     this.ctx.state.msgService = null;
   }
@@ -76,6 +77,7 @@ class SessionDomain {
 
   resetAccountData() {
     const state = this.ctx.state;
+    this.ctx.kernel.cancelPendingSends('账号已切换，已提交发送的结果未知');
     state.accountGeneration++;
     for (const map of [state.nativeMessages, state.peerByMsgId, state.metaByMsgId,
       state.replySources, state.forwardOwners, state.mediaPaths]) map.clear();
@@ -104,6 +106,7 @@ class SessionDomain {
   }
 
   invalidateSession() {
+    this.ctx.kernel.cancelPendingSends('QQ 会话已失效，已提交发送的结果未知');
     this.ctx.state.invalidatedSession = this.ctx.state.session;
     this.ctx.state.sessionAccount = this.ctx.options.sessionAccount?.(this.ctx.state.session) ?? this.ctx.state.sessionAccount;
     this.ctx.state.loginSucceeded = false;
@@ -203,6 +206,7 @@ class SessionDomain {
         this.ctx.kernel.attachRequestListeners(session);
         return;
       }
+      this.ctx.kernel.cancelPendingSends('原生消息服务已重绑，已提交发送的结果未知');
       const self = this;
       const binding = { session, service: candidate, id: undefined };
       const active = () => self.online && self.ctx.state.messageBinding === binding;
@@ -213,6 +217,18 @@ class SessionDomain {
         },
         onMsgRecall(chatType, peerUid, seq) {
           if (active()) self.ctx.kernel.onMessageRecall(chatType, peerUid, seq);
+        },
+        onMsgInfoListUpdate(messages) {
+          if (active()) self.ctx.kernel.onMessageUpdated(messages);
+        },
+        onSendMsgError(messageId, peer, code, reason) {
+          if (active()) self.ctx.kernel.onNativeSendError(messageId, peer, code, reason);
+        },
+        onRichMediaProgerssUpdate(info) {
+          if (active()) self.ctx.kernel.onNativeUploadProgress(info);
+        },
+        onRichMediaUploadComplete(info) {
+          if (active()) self.ctx.kernel.onNativeUploadComplete(info);
         },
         onRichMediaDownloadComplete(info) {
           if (active()) self.ctx.kernel.onRichMediaDownloadComplete(info);

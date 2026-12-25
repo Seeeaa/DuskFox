@@ -330,7 +330,9 @@ class ElementsDomain {
           textElement: { content: String(segment.data.text ?? ''), atType: 0, atUid: '', atTinyId: '', atNtUid: '' },
         });
       } else if (segment.type === 'image') {
-        elements.push(await this.ctx.kernel.buildPicElement(String(segment.data?.file ?? segment.data?.url ?? '')));
+        const options = scene === 'group' ? { group: true, subType: Number(segment.data?.sub_type || 0) } : undefined;
+        if (options && ![0, 1].includes(options.subType)) throw new Error('图片 sub_type 必须为 0 或 1');
+        elements.push(await this.ctx.kernel.buildPicElement(String(segment.data?.file ?? segment.data?.url ?? ''), options));
       } else if (segment.type === 'record') {
         // 收到的语音只有 path（QQ 容器内落盘路径），回传时同样要能用。
         elements.push(await this.ctx.kernel.buildPttElement(

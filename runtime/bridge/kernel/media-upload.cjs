@@ -1,6 +1,7 @@
 'use strict';
 /** Explicit domain instance. Shared data lives in ctx.state; cross-domain calls use ctx.kernel. */
 const { ELEMENT_PIC, ELEMENT_FILE, ELEMENT_PTT, ELEMENT_VIDEO, SILK_WAVE, shortOf } = require('./shared.cjs');
+const { imageInfo } = require('./image-info.cjs');
 const { materializeImage, materializeMediaFile, ensureSilk, materializeAudio, imageSizeOf } = require('./media-files.cjs');
 
 class MediaUploadDomain {
@@ -13,7 +14,7 @@ class MediaUploadDomain {
      * 与 NapCat 的做法一致（md5 + getRichMediaFilePathForGuild + copy）。
      * 【待实机验证】字段齐全性（picWidth/picHeight/picType/picSubType）与复制目录。
      */
-  async buildPicElement(rawFile) {
+  async buildPicElement(rawFile, options = {}) {
     const fs = require('node:fs');
     const path = require('node:path');
     const crypto = require('node:crypto');
@@ -25,8 +26,9 @@ class MediaUploadDomain {
     const fileSize = buffer.length;
     const extension = path.extname(fileName).toLowerCase();
     // 与 NC 一致：非 gif 一律用 NEWPIC_JPEG(1000)，不是按扩展名细分。
-    const picType = extension === '.gif' ? 2000 : 1000;
-    const size = imageSizeOf(buffer);
+    const info = options.group === true ? imageInfo(buffer) : null;
+    const picType = info ? info.picType : extension === '.gif' ? 2000 : 1000;
+    const size = info || imageSizeOf(buffer);
     const service = this.ctx.state.msgService || (this.ctx.state.session && this.ctx.state.session.getMsgService());
     if (!service || typeof service.getRichMediaFilePathForGuild !== 'function') {
       throw new Error('客户端未提供 RichMedia 路径接口，图片发送待实机验证');
@@ -42,7 +44,13 @@ class MediaUploadDomain {
       file_uuid: '',
     });
     fs.mkdirSync(path.dirname(mediaPath), { recursive: true });
-    fs.copyFileSync(file, mediaPath);
+    if (path.resolve(file) !== path.resolve(mediaPath)) fs.copyFileSync(file, mediaPath);
+    if (options.group === true) {
+      const copied = fs.statSync(mediaPath);
+      if (!copied.isFile() || copied.size !== fileSize) throw new Error('IMAGE_CONTENT_INCOMPLETE: size=' + copied.size + ' expected=' + fileSize);
+      this.ctx.state.probe.groupImagePrepared = { at: Date.now(), size: fileSize, format: info.format,
+        width: size.width, height: size.height, picType, picSubType: options.subType || 0 };
+    }
     return {
       elementType: ELEMENT_PIC,
       elementId: '',
@@ -55,7 +63,7 @@ class MediaUploadDomain {
         sourcePath: mediaPath,
         original: true,
         picType,
-        picSubType: 0,
+        picSubType: options.group === true ? options.subType || 0 : 0,
         fileUuid: '',
         fileSubId: '',
         thumbFileSize: 0,
