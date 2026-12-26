@@ -143,6 +143,9 @@ class NativeKernel {
   onMessageUpdated(messages) {
     for (const message of Array.isArray(messages) ? messages : []) this.domains.messages.observeSendUpdate(message);
   }
+  observePendingSendUpdates(messages) {
+    for (const message of Array.isArray(messages) ? messages : []) this.domains.messages.observeSendUpdate(message);
+  }
   onNativeSendError(...args) { return this.domains.messages.observeSendError(...args); }
   onNativeUploadProgress(info) { return this.domains.messages.observeUpload(info, false); }
   onNativeUploadComplete(info) { return this.domains.messages.observeUpload(info, true); }

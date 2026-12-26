@@ -97,6 +97,7 @@ export class Application implements WebuiContext {
       stats: this.stats,
       version: this.version,
       // numeric message id -> 原生 id 的映射落盘：Fox 重启后 get_msg/引用仍能反查。
+      mediaCacheDir: path.join(this.paths.cache, 'media'),
       stateFile: path.join(this.paths.data, 'message-ids.json'),
     });
     this.plugins = new PluginHost(this.paths, this.logger, this.service);

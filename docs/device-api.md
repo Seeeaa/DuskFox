@@ -20,7 +20,7 @@ bridge contract 3 状态增加可选对象：
 - `write`：需 `QQ_BRIDGE_DEVICE_WRITE=1`。控制保存、删除、手动备份和恢复。
 - `restart`：需 `QQ_BRIDGE_SUPERVISED=1`。部署方承诺 QQ 主进程退出后会被拉起，与写入开关独立。
 
-compose 示例两项均默认关闭，显式设置环境变量为 `1` 即可启用。示例使用 `exec qq` 和 `restart: unless-stopped`；其他启动方式需自行提供同等监督。sim/mock、非 Linux、旧 bridge 的设备能力缺省为 false，设备调用返回 501，既有功能继续使用。
+标准 Docker Compose 与 `.env.example` 默认开启这两项，显式设为 `0` 可关闭；直接启动核心运行时而未配置环境变量时，两项仍关闭。示例使用 `exec qq` 和 `restart: unless-stopped`；其他启动方式需自行提供同等监督。sim/mock、非 Linux、旧 bridge 的设备能力缺省为 false，设备调用返回 501，既有功能继续使用。
 
 设备能力不会写入旧 `features`。Fox 仅在设备访问边界处理缺省值，不重算整份运行时能力。
 

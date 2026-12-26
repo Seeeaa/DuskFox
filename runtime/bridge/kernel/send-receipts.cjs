@@ -14,7 +14,7 @@ function note(state, entry, phase, extra) {
   console.log('[bridge:group-image] ' + JSON.stringify(value));
 }
 function stillOwned(state, entry) {
-  return String(state.uin) === entry.account && state.accountGeneration === entry.generation && state.msgService === entry.service;
+  return !state.stopped && state.loginSucceeded && String(state.uin) === entry.account && state.accountGeneration === entry.generation;
 }
 function samePeer(entry, message) {
   const peer = message.parentMsgPeer || message.peer || message;
@@ -102,11 +102,12 @@ async function sendGroupImages(ctx, peer, elements, request) {
   if (state.pendingNativeSends.has(correlation)) throw new BridgeError(CODES.INTERNAL, '原生消息关联 ID 冲突，未提交');
   const root = rootOf(request);
   if (service !== state.msgService || session !== state.session) throw new BridgeError(CODES.SEND_NOT_SUBMITTED, '群图片提交前原生服务已变化');
-  let resolve, reject;
+  let resolve, reject, complete;
+  const finished = new Promise(done => { complete = done; });
   const receipt = new Promise((yes, no) => { resolve = yes; reject = no; });
   receipt.catch(() => {});
   const entry = { correlation, peer: { ...peer }, account: root.account, generation: root.generation,
-    request, service, startedAt: Date.now(), closed: false, messageId: '', resolve, reject };
+    request, service, binding: state.messageBinding, finished, startedAt: Date.now(), closed: false, messageId: '', resolve, reject };
   state.pendingNativeSends.set(correlation, entry);
   try {
     const record = await sendStep(state, request, SEND_BUDGET.submitMs, SEND_BUDGET.confirmMs, () => {
@@ -144,6 +145,7 @@ async function sendGroupImages(ctx, peer, elements, request) {
   } finally {
     entry.closed = true;
     if (state.pendingNativeSends.get(correlation) === entry) state.pendingNativeSends.delete(correlation);
+    complete();
   }
 }
 module.exports = { sendGroupImages, observeSendUpdate, observeUpload, observeSendError, cancelNativeSends };

@@ -59,9 +59,30 @@ class SessionDomain {
      * 重登/换号/断开后必须走这里，下一次 attach 才会重新装监听。
      */
   invalidateBinding() {
-    this.ctx.kernel.cancelPendingSends('原生消息绑定已失效，已提交发送的结果未知');
+    const previous = this.ctx.state.messageBinding;
+    if (this.ctx.state.stopped) this.ctx.kernel.cancelPendingSends('运行时已停止，已提交发送的结果未知');
     this.ctx.state.messageBinding = null;
     this.ctx.state.msgService = null;
+    this.releaseMessageBinding(previous);
+  }
+
+  /** 原提交监听保留到所属请求结束，只接收关联回执。 */
+  releaseMessageBinding(binding) {
+    if (binding?.id == null || binding.retired) return;
+    binding.retired = true;
+    const pending = [...this.ctx.state.pendingNativeSends.values()]
+      .filter(entry => !entry.closed && entry.binding === binding);
+    const remove = () => {
+      try { binding.service.removeKernelMsgListener?.(String(binding.id)); }
+      catch (error) {
+        this.ctx.state.probe.lastListenerCleanupError = String(error?.stack || error);
+        this.ctx.state.probe.listenerCleanupFailures = (this.ctx.state.probe.listenerCleanupFailures || 0) + 1;
+      }
+    };
+    if (pending.length) {
+      console.log('[bridge:group-image] retaining receipt listener for ' + pending.length + ' submitted request(s)');
+      Promise.all(pending.map(entry => entry.finished)).then(remove);
+    } else remove();
   }
 
   /**
@@ -107,6 +128,7 @@ class SessionDomain {
 
   invalidateSession() {
     this.ctx.kernel.cancelPendingSends('QQ 会话已失效，已提交发送的结果未知');
+    this.releaseMessageBinding(this.ctx.state.messageBinding);
     this.ctx.state.invalidatedSession = this.ctx.state.session;
     this.ctx.state.sessionAccount = this.ctx.options.sessionAccount?.(this.ctx.state.session) ?? this.ctx.state.sessionAccount;
     this.ctx.state.loginSucceeded = false;
@@ -206,29 +228,34 @@ class SessionDomain {
         this.ctx.kernel.attachRequestListeners(session);
         return;
       }
-      this.ctx.kernel.cancelPendingSends('原生消息服务已重绑，已提交发送的结果未知');
       const self = this;
-      const binding = { session, service: candidate, id: undefined };
+      const binding = { session, service: candidate, id: undefined,
+        account: String(this.ctx.state.uin), generation: this.ctx.state.accountGeneration };
+      const receiptActive = () => !self.ctx.state.stopped && self.ctx.state.loginSucceeded &&
+        String(self.ctx.state.uin) === binding.account && self.ctx.state.accountGeneration === binding.generation;
       const active = () => self.online && self.ctx.state.messageBinding === binding;
       const listener = new Proxy({
         onRecvMsg(messages) {
-          if (!active() || !Array.isArray(messages)) return;
-          for (const message of messages) self.ctx.kernel.onNativeMessage(message);
+          if (!Array.isArray(messages)) return;
+          if (active()) {
+            for (const message of messages) self.ctx.kernel.onNativeMessage(message);
+          } else if (receiptActive()) self.ctx.kernel.observePendingSendUpdates(messages);
         },
         onMsgRecall(chatType, peerUid, seq) {
           if (active()) self.ctx.kernel.onMessageRecall(chatType, peerUid, seq);
         },
         onMsgInfoListUpdate(messages) {
           if (active()) self.ctx.kernel.onMessageUpdated(messages);
+          else if (receiptActive()) self.ctx.kernel.observePendingSendUpdates(messages);
         },
         onSendMsgError(messageId, peer, code, reason) {
-          if (active()) self.ctx.kernel.onNativeSendError(messageId, peer, code, reason);
+          if (receiptActive()) self.ctx.kernel.onNativeSendError(messageId, peer, code, reason);
         },
         onRichMediaProgerssUpdate(info) {
-          if (active()) self.ctx.kernel.onNativeUploadProgress(info);
+          if (receiptActive()) self.ctx.kernel.onNativeUploadProgress(info);
         },
         onRichMediaUploadComplete(info) {
-          if (active()) self.ctx.kernel.onNativeUploadComplete(info);
+          if (receiptActive()) self.ctx.kernel.onNativeUploadComplete(info);
         },
         onRichMediaDownloadComplete(info) {
           if (active()) self.ctx.kernel.onRichMediaDownloadComplete(info);
@@ -258,15 +285,7 @@ class SessionDomain {
       if (newAccount || previous?.session !== session) {
         Promise.resolve().then(() => this.ctx.kernel.friends()).catch(() => { });
       }
-      if (previous?.id != null) {
-        try {
-          previous.service.removeKernelMsgListener?.(String(previous.id));
-        } catch (error) {
-          // 卸载 API 的真实签名未实机验证；失败允许，但必须能被诊断看到。
-          this.ctx.state.probe.lastListenerCleanupError = String(error?.name || 'Error');
-          this.ctx.state.probe.listenerCleanupFailures = (this.ctx.state.probe.listenerCleanupFailures || 0) + 1;
-        }
-      }
+      this.releaseMessageBinding(previous);
     } catch (error) {
       this.ctx.state.msgService = null;
       this.ctx.state.probe.lastAttachError = String(error?.stack || error);

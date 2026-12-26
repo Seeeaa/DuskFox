@@ -1,0 +1,31 @@
+--- a/core/step/summary.py
++++ b/core/step/summary.py
+@@ -1,6 +1,8 @@
+ import json
+ import random
+ from pathlib import Path
++
++from aiocqhttp.exceptions import ActionFailed
+ 
+ from astrbot.api import logger
+ from astrbot.core.message.components import Image
+@@ -55,7 +57,18 @@
+             quote = random.choice(self.quotes)
+             obmsg[0]["data"]["summary"] = quote
+ 
+-            await ctx.event.bot.send(ctx.event.message_obj.raw_message, obmsg)  # type: ignore
++            try:
++                await ctx.event.bot.send(ctx.event.message_obj.raw_message, obmsg)  # type: ignore
++            except ActionFailed as error:
++                result = error.result
++                if result.get("code") != "SEND_RESULT_UNKNOWN" and result.get("retryable") is not False:
++                    raise
++                ctx.chain.clear()
++                return StepResult(
++                    ok=False,
++                    abort=True,
++                    msg=f"图片发送未取得成功回执且不可重试，已停止后续发送：{error}",
++                )
+             ctx.event.should_call_llm(True)
+             ctx.chain.clear()
+ 

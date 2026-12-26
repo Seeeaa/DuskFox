@@ -3,7 +3,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/linux/Dockerfile.qq
-    image: ${DUSKFOX_QQ_IMAGE:-duskfox-qq:3.2.32-52194-bridge-1.4.0}
+    image: ${DUSKFOX_QQ_IMAGE:-duskfox-qq:3.2.32-52194-bridge-1.5.0}
     restart: unless-stopped
     init: true
     shm_size: 256m
@@ -21,9 +21,9 @@ services:
       # QQ data root, not global/ or bridge-data; a custom path must contain the QQ profile.
       QQ_DATA_DIR: "${QQ_DATA_DIR:-/home/node/.config/QQ}"
       # Enables machine-info save/delete/backup/restore only; does not change a network interface.
-      QQ_BRIDGE_DEVICE_WRITE: "${QQ_BRIDGE_DEVICE_WRITE:-0}"
-      # Set to 1 only when the QQ main process is supervised and will be started again on exit.
-      QQ_BRIDGE_SUPERVISED: "${QQ_BRIDGE_SUPERVISED:-0}"
+      QQ_BRIDGE_DEVICE_WRITE: "${QQ_BRIDGE_DEVICE_WRITE:-1}"
+      # This Compose service is supervised by restart: unless-stopped; explicit 0 disables it.
+      QQ_BRIDGE_SUPERVISED: "${QQ_BRIDGE_SUPERVISED:-1}"
     healthcheck:
       test: ["CMD", "node", "/app/health-qq.cjs"]
       interval: 20s
@@ -35,7 +35,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/linux/Dockerfile.fox
-    image: ${DUSKFOX_FOX_IMAGE:-duskfox-app:1.4.4}
+    image: ${DUSKFOX_FOX_IMAGE:-duskfox-app:1.5.0}
     restart: unless-stopped
     init: true
     mem_limit: 320m

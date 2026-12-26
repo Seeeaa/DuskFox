@@ -11,7 +11,15 @@ STATE=${DUSKFOX_DEPLOY_STATE:-"$DIR/.deploy-state"}/$PROJECT
 RELEASE_FOX=$DUSKFOX_FOX_IMAGE
 RELEASE_QQ=$DUSKFOX_QQ_IMAGE
 fail() { echo "$*" >&2; exit 1; }
-dc() { docker compose --project-name "$PROJECT" --project-directory "$DIR" -f "$DIR/compose.yaml" "$@"; }
+dc() {
+  env_file=${DUSKFOX_DEPLOY_ENV:-"$DIR/.env"}
+  if [ -f "$env_file" ]; then
+    docker compose --env-file "$env_file" --project-name "$PROJECT" --project-directory "$DIR" -f "$DIR/compose.yaml" "$@"
+  else
+    [ -z "${DUSKFOX_DEPLOY_ENV:-}" ] || fail "Deployment environment file not found: $env_file"
+    docker compose --project-name "$PROJECT" --project-directory "$DIR" -f "$DIR/compose.yaml" "$@"
+  fi
+}
 read_image() {
   image=$(cat "$1")
   case "$image" in ''|*[!a-zA-Z0-9._:/@-]*) fail "Invalid image reference in $1";; esac

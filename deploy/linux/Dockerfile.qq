@@ -1,6 +1,6 @@
 FROM node:24.22.1-bookworm-slim
 
-ARG DUSKFOX_BUILD_VERSION=1.4.0
+ARG DUSKFOX_BUILD_VERSION=1.5.0
 LABEL org.opencontainers.image.version=$DUSKFOX_BUILD_VERSION \
       io.duskfox.qq-client="3.2.32-52194"
 ENV DUSKFOX_BRIDGE_BUILD=$DUSKFOX_BUILD_VERSION \

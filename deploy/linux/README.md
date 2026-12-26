@@ -1,4 +1,4 @@
-# Linux Docker 部署与升级
+# Linux Docker 部署与升级（1.5.0）
 
 ## 前提与固定版本
 
@@ -95,3 +95,22 @@ Fox 发送需要 bridge 声明 `capabilities.send_contract` v1 和三个支持�
 QQ 健康检查带现有 bridge 令牌请求 `/health`，只判断 HTTP 宿主存活；Fox 仍检查控制台 HTTP。Docker 的 unhealthy 本身不会触发 restart 策略；本版不附带自动重启守护器。`waiting_login`、`authorized=false` 或消息网络尚未就绪都不会清卷、注销账号或循环重启 QQ。
 
 所有操作为人工命令入口，没有自动更新、遥测或远程 Docker 控制。本版交付没有运行构建、容器或真实 QQ 验证。
+
+## 登录前设备管理
+
+标准 Docker Compose 默认启用 QQ_BRIDGE_DEVICE_WRITE=1、QQ_BRIDGE_SUPERVISED=1，安装后可直接在 UI 保存设备 MAC 并执行受控重启，不要求 QQ 已登录。保存后由用户在页面选择重启，随后再登录；启动和升级不会自动生成、替换或保存 MAC。
+
+标准 Compose 通过 restart: unless-stopped 监督 QQ，因此默认声明受控重启。自行启动运行时时按实际进程监督方式配置，核心运行时的权限默认值仍关闭。用户显式配置为 0 时保持关闭，升级不会覆盖该选择。
+
+.env.example 与 Compose 默认值均为 1。已有环境文件若显式写了 0，仍保持关闭；需要启用时自行改为 1。修改开关后须重新创建 qq 容器，只升级 Fox 或只重启原容器不会应用新的容器环境变量。
+
+manage.sh 默认读取 deploy/linux/.env（存在时），也可通过 DUSKFOX_DEPLOY_ENV 指向源码目录外的持久环境文件：
+
+```bash
+mkdir -p "$HOME/.config/duskfox"
+# 仅在没有已有配置时复制示例；不要覆盖自己的配置。
+[ -f "$HOME/.config/duskfox/deploy.env" ] || cp deploy/linux/.env.example "$HOME/.config/duskfox/deploy.env"
+export DUSKFOX_DEPLOY_ENV="$HOME/.config/duskfox/deploy.env"
+```
+
+示例文件已默认开启设备管理，需要关闭时用文本编辑器将对应值改为 0；随后执行 sh deploy/linux/manage.sh upgrade qq，首次安装用 manage.sh up。后续换源码目录时继续传入同一个 DUSKFOX_DEPLOY_ENV。脚本不会改写该文件；Shell 中显式设置的环境变量仍优先。DUSKFOX_DEPLOY_ENV 指向不存在的文件会明确报错。

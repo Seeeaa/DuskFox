@@ -143,7 +143,7 @@ DISPLAY=:99 /opt/QQ/qq --no-sandbox &
 
 ## 6. Linux 设备标识接口
 
-新增设备管理门面与 `/api/device` 路由，完整字段和错误见 [device-api.md](device-api.md)。只读能力属于 Linux 原生内核；`QQ_BRIDGE_DEVICE_WRITE=1` 启用磁盘修改，`QQ_BRIDGE_SUPERVISED=1` 独立启用响应完成后的 QQ 主进程重启。两项默认关闭。
+新增设备管理门面与 `/api/device` 路由，完整字段和错误见 [device-api.md](device-api.md)。只读能力属于 Linux 原生内核；`QQ_BRIDGE_DEVICE_WRITE=1` 启用磁盘修改，`QQ_BRIDGE_SUPERVISED=1` 独立启用响应完成后的 QQ 主进程重启。核心运行时未配置时两项默认关闭；标准 Docker Compose 与环境示例默认设为 `1`，用户显式 `0` 仍有效。
 
 保存不会自动重启或退出账号；GUID 为本机 machine-id 与磁盘 MAC 的参考计算值。尚未进行真实 QQ 生效验证。
 
