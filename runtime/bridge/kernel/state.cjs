@@ -69,6 +69,10 @@ function createNativeState() {
   state.uidByUin = new Map();
   /** 群列表事件缓存（NapCat 通过事件等待 getGroupList 的结果）。 */
   state.noticeSeen = new Map();
+  state.memberCacheVersions = new Map();
+  state.friendSnapshot = null;
+  state.memberFacts = new Map();
+  state.reactionFacts = new Map();
   state.groupListCache = null;
   /** 群号 -> 群名：内核不推列表时用它兜底（群名可能为空）。 */
   state.groupsSeen = new Map();

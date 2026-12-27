@@ -1,3 +1,4 @@
+import { outboundContext } from './outbound-context.mjs';
 import { parseReplyHandle } from '../kernel/shared.cjs';
 import { CODES, BridgeError, codeOf, statusOf } from '../kernel/errors.cjs';
 import { SEND_BUDGET } from '../kernel/timing.cjs';
@@ -6,26 +7,7 @@ import { SEND_BUDGET } from '../kernel/timing.cjs';
 export function createAccountRoutes(context) {
   const { kernel, logger, note, canSend, normalizeMessage, instance } = context;
   const resultEnvelope = (ok, extra = {}) => ({ ok, ...extra });
-  const requestContext = (request, receivedAt) => {
-    const supplied = Number(request.headers['x-duskfox-deadline']);
-    if (request.headers['x-duskfox-deadline'] !== undefined && (!Number.isSafeInteger(supplied) || supplied <= 0)) {
-      throw new BridgeError(CODES.BAD_REQUEST, '发送截止时间必须为正整数毫秒时间戳');
-    }
-    const deadline = Math.min((receivedAt || Date.now()) + SEND_BUDGET.totalMs,
-      Number.isFinite(supplied) && supplied > 0 ? supplied : Infinity);
-    const owned = kernel.createSendContext?.(deadline);
-    const expectedAccount = request.headers['x-duskfox-account'];
-    const expectedGeneration = request.headers['x-duskfox-account-generation'];
-    const expectedInstance = request.headers['x-duskfox-instance'];
-    // Headers are preconditions, never a source for state.uin or the owner.
-    if (owned && ((expectedAccount !== undefined && expectedAccount !== owned.account) ||
-      (expectedGeneration !== undefined && Number(expectedGeneration) !== owned.generation) ||
-      (expectedInstance !== undefined && expectedInstance !== instance))) {
-      throw new BridgeError(CODES.ACCOUNT_SWITCHED, '请求的账号或运行时归属已失效，消息未提交',
-        { details: { submission: 'not_submitted' } });
-    }
-    return owned;
-  };
+  const requestContext = (request, receivedAt) => outboundContext(context, request, receivedAt);
   return new Map([
     ["POST /api/send", async ({ url, request, body, send, receivedAt }) => {
 
@@ -150,7 +132,7 @@ export function createAccountRoutes(context) {
         }
         const found = await kernel.getMessage(requestedId, hint);
         if (!found) return send(404, { ok: false, code: CODES.NOT_FOUND, error: '消息不存在或已超出保留窗口' });
-        return send(200, normalizeMessage(found));
+        return send(200, await normalizeMessage(found));
       } catch (error) {
         // 原生查询报错保留原始原因；只有正常查询无结果才是 404。
         const code = codeOf(error) || CODES.INTERNAL;
@@ -178,20 +160,21 @@ export function createAccountRoutes(context) {
         const nodes = await kernel.getForward(String(url.searchParams.get('message_id') ?? ''));
         if (!nodes) return send(404, { error: '合并转发不存在、已失效，或getMultiMsg 返回结构与预期不符' });
         // 原生给的是 RawMessage，这里统一转成 OneBot 节点；已是 OneBot 形状的原样放行。
-        const content = nodes.map((node) => {
-          if (node && Array.isArray(node.message)) return node;
-          if (node?.type === 'node' && node.data) return node;
-          if (node && Array.isArray(node.content)) return { ...node, message: node.content };
-          const parsed = normalizeMessage(node);
-          return {
+        const content = [];
+        for (const node of nodes) {
+          if (node && Array.isArray(node.message)) { content.push(node); continue; }
+          if (node?.type === 'node' && node.data) { content.push(node); continue; }
+          if (node && Array.isArray(node.content)) { content.push({ ...node, message: node.content }); continue; }
+          const parsed = await normalizeMessage(node);
+          content.push({
             message_id: String(parsed.message_id || ''),
             user_id: Number(parsed.sender && parsed.sender.user_id) || 0,
             sender: parsed.sender,
             nickname: String((parsed.sender && parsed.sender.nickname) || ''),
             time: Number(parsed.time) || 0,
             message: parsed.message,
-          };
-        });
+          });
+        }
         return send(200, { content });
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);

@@ -1,7 +1,7 @@
 /** QQ bridge HTTP composition, authentication and dispatch. Domain behavior lives in routes/. */
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { normalizeMessage as normalizeNativeMessage } from './kernel/elements.cjs';
+import { normalizeMessageWithAtTargets as normalizeNativeMessage } from './kernel/elements.cjs';
 import { DEFAULTS as OUTBOUND_DEFAULTS } from './kernel/timing.cjs';
 import { CODES } from './kernel/errors.cjs';
 import { createEventStream } from './event-stream.mjs';
@@ -10,6 +10,7 @@ import { createLoginPump } from './login-pump.mjs';
 import { createAccountRoutes } from './routes/account.mjs';
 import { createSessionRoutes } from './routes/session.mjs';
 import { createSimulatorRoutes } from './routes/simulator.mjs';
+import { createInteractionRoutes } from './routes/interactions.mjs';
 import { createHistoryRoutes } from './routes/history.mjs';
 import { createDeviceRoutes } from './routes/device.mjs';
 export { toOb11Segments } from './kernel/elements.cjs';
@@ -36,6 +37,7 @@ export function createBridgeServer(options) {
     ...createAccountRoutes(context),
     ...createDeviceRoutes(context),
     ...createHistoryRoutes(context),
+    ...createInteractionRoutes(context),
     ...(kernel.mode === 'sim' ? createSimulatorRoutes(context) : []),
   ]);
   routes.set('GET /api/outbound/config', async ({ send }) => {

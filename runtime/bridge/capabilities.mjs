@@ -15,6 +15,11 @@ export function describeCapabilities(kernel) {
   const download = direction(DOWNLOADS, downloadSegments);
   const capabilities = {
     history: kernel.historySupported === true,
+    pokeReceive: typeof kernel.noticesForMessage === 'function',
+    pokePrivate: kernel.interactionCapabilities?.pokePrivate === true,
+    pokeGroup: kernel.interactionCapabilities?.pokeGroup === true,
+    reactionSend: kernel.interactionCapabilities?.reactionSend === true,
+    reactionReceive: typeof kernel.onMessageUpdated === 'function',
     ...(kernel.sendContract ? { send_contract: kernel.sendContract } : {}),
     privateMessage: typeof kernel.send === 'function' && send.text,
     groupMessage: typeof kernel.send === 'function' && send.text,

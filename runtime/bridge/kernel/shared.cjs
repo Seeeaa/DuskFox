@@ -19,6 +19,17 @@ const GROUP_NOTIFY_KUNHANDLE = 1;
 /** 设置/取消管理员（8/12/13）不是入群请求，NapCat 也是整批跳过。 */
 const GROUP_NOTIFY_SKIP = [8, 12, 13];
 
+/** Native atUid may contain a signed 32-bit QQ number. */
+function normalizeNativeUin(value) {
+  const text = String(value ?? '').trim();
+  if (!/^-?\d+$/.test(text)) return '';
+  const number = Number(text);
+  if (!Number.isSafeInteger(number) || number === 0 || number < -2147483648) return '';
+  return number < 0 ? String(number >>> 0) : String(number);
+}
+
+
+
 /** 原生回调可能永远不回来：给它加个上限，避免整个 OneBot 动作卡到框架超时。 */
 function withTimeout(promise, ms, label) {
   let timer;
@@ -112,4 +123,4 @@ function parseReplyHandle(id) {
   }
 }
 
-module.exports = { ELEMENT_TEXT, ELEMENT_PIC, ELEMENT_FILE, ELEMENT_PTT, ELEMENT_VIDEO, ELEMENT_REPLY, SILK_WAVE, CHAT_PRIVATE, CHAT_GROUP, GROUP_NOTIFY_INVITED_BY_MEMBER, GROUP_NOTIFY_KUNHANDLE, GROUP_NOTIFY_SKIP, withTimeout, peerKey, elementKind, shortOf, messageList, replyId, parseReplyHandle, nativeForwardId };
+module.exports = { ELEMENT_TEXT, ELEMENT_PIC, ELEMENT_FILE, ELEMENT_PTT, ELEMENT_VIDEO, ELEMENT_REPLY, SILK_WAVE, CHAT_PRIVATE, CHAT_GROUP, GROUP_NOTIFY_INVITED_BY_MEMBER, GROUP_NOTIFY_KUNHANDLE, GROUP_NOTIFY_SKIP, normalizeNativeUin, withTimeout, peerKey, elementKind, shortOf, messageList, replyId, parseReplyHandle, nativeForwardId };

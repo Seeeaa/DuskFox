@@ -1,6 +1,7 @@
 'use strict';
 /** Explicit domain instance. Shared data lives in ctx.state; cross-domain calls use ctx.kernel. */
-const { ELEMENT_TEXT, ELEMENT_REPLY, replyId, nativeForwardId } = require('./shared.cjs');
+const { ELEMENT_TEXT, ELEMENT_REPLY, replyId, nativeForwardId, normalizeNativeUin } = require('./shared.cjs');
+const { CODES, BridgeError } = require('./errors.cjs');
 
 const CQ_KIND = { image: 'image', face: 'face', at: 'at', reply: 'reply', record: 'record', video: 'video' };
 
@@ -14,10 +15,21 @@ function mediaLocator(native, element, kind) {
 
 /** Prefer numeric QQ IDs, retaining the explicit @all discriminator. */
 function pickAtTarget(atUid, resolved, rawUid, atType) {
+  if (atType === 1 || atUid === 'all' || rawUid === 'all') return 'all';
   for (const candidate of [atUid, resolved, rawUid]) {
-    if (/^[1-9]\d*$/.test(candidate)) return candidate;
+    const qq = normalizeNativeUin(candidate);
+    if (qq) return qq;
   }
-  return atType === 1 ? 'all' : '';
+  return '';
+}
+
+function nativeAtInfo(text) {
+  const atType = Number(text.atType ?? 0);
+  const atUid = [text.atUid, text.qq].map(value => String(value ?? '')).find(value => value && value !== '0') || '';
+  const atNtUid = String(text.atNtUid ?? '');
+  const rawUid = [atNtUid, atUid].find(uid => uid && uid !== '0') || '';
+  const isAt = text.atType === undefined || text.atType === null ? Boolean(rawUid) : atType > 0;
+  return { atType, atUid, rawUid, isAt };
 }
 
 /** native kernel message -> OneBot message segments. */
@@ -28,25 +40,21 @@ function toOb11Segments(native, helpers = {}) {
     const text = element?.textElement;
     if (text) {
       // @ 是 textElement 的变体：atType 非 0 且带 atNtUid/atUid。
-      const atType = Number(text.atType ?? 0);
-      const atNtUid = String(text.atNtUid ?? '');
-      const atUid = String(text.atUid ?? '');
-      const rawUid = [atNtUid, atUid].find((uid) => uid && uid !== '0') || '';
-      const isAt = atType > 0 || Boolean(rawUid);
+      const { atType, atUid, rawUid, isAt } = nativeAtInfo(text);
       if (isAt) {
         const resolved = rawUid && uinOfUid ? uinOfUid(rawUid) : '';
+        const target = pickAtTarget(atUid, resolved, rawUid, atType);
         if (rawUid) {
           // 这里是模块级函数，拿不到 createBridgeServer 里的 kernel/logger：
           // 之前直接引用它们会抛 ReferenceError，带 @ 的消息会被整条丢掉。
-          if (typeof helpers.onAt === 'function') helpers.onAt(rawUid, String(atUid && atUid !== '0' ? atUid : resolved));
-          if (!resolved && !/^\d+$/.test(atUid) && rawUid !== '0' && typeof helpers.warn === 'function') {
+          if (typeof helpers.onAt === 'function') helpers.onAt(rawUid, target);
+          if (!target && typeof helpers.warn === 'function') {
             helpers.warn('[bridge] @ 目标暂时无法解析成 QQ 号：' + rawUid.slice(0, 20));
           }
         }
         const content = String(text.content ?? '');
         // 实机里 atUid 存的就是 QQ 号：优先直接用，不再依赖 uid→uin 映射是否命中。
         // 之前优先用 atNtUid(uid) 做映射，缓存没命中就退化成文本，导致普通用户 @ 机器人时事件里没有 at 段。
-        const target = pickAtTarget(atUid, resolved, rawUid, atType);
         if (!target) {
           if (content) segments.push({ type: 'text', data: { text: content } });
           continue;
@@ -156,9 +164,9 @@ function toOb11Segments(native, helpers = {}) {
       continue;
     }
     if (element?.atElement) {
-      const uid = String(element.atElement.atNtUid ?? '');
-      const qq = String(element.atElement.qq ?? '') || (uinOfUid && uid ? uinOfUid(uid) : '');
-      if (/^\d+$/.test(qq)) segments.push({ type: 'at', data: { qq } });
+      const { atType, atUid, rawUid } = nativeAtInfo(element.atElement);
+      const qq = pickAtTarget(atUid, uinOfUid && rawUid ? uinOfUid(rawUid) : '', rawUid, atType);
+      if (qq) segments.push({ type: 'at', data: { qq } });
       continue;
     }
     if (element?.replyElement) {
@@ -194,6 +202,30 @@ function textOf(segments) {
    * both by the live event stream and by the on-demand /api/message lookup, so
    * a queried message looks exactly like the one that was pushed.
    */
+/** Resolve only missing mention identities; keep the synchronous element converter pure. */
+async function normalizeMessageWithAtTargets(nativeMessage, kernel, logger = console) {
+  const account = String(kernel.uin || '');
+  const generation = Number(kernel.state?.accountGeneration || 0);
+  const owns = () => String(kernel.uin || '') === account && Number(kernel.state?.accountGeneration || 0) === generation;
+  const pending = new Set();
+  for (const element of Array.isArray(nativeMessage?.elements) ? nativeMessage.elements : []) {
+    const text = element?.textElement || element?.atElement;
+    if (!text) continue;
+    const info = nativeAtInfo(text);
+    if (!info.isAt || info.atType === 1 || info.atUid === 'all' || info.rawUid === 'all') continue;
+    const cached = typeof kernel.uinOfUid === 'function' ? kernel.uinOfUid(info.rawUid) : '';
+    if (!pickAtTarget(info.atUid, cached, info.rawUid, info.atType) && info.rawUid) pending.add(info.rawUid);
+  }
+  if (typeof kernel.resolveUin === 'function') {
+    for (const uid of pending) {
+      if (!owns()) throw new BridgeError(CODES.ACCOUNT_SWITCHED, '@ 解析期间账号已变化');
+      await kernel.resolveUin(uid);
+    }
+  }
+  if (!owns()) throw new BridgeError(CODES.ACCOUNT_SWITCHED, '@ 解析期间账号已变化');
+  return normalizeMessage(nativeMessage, kernel, logger);
+}
+
 function normalizeMessage(nativeMessage, kernel, logger = console) {
   const segments = toOb11Segments(nativeMessage, {
     uinOfUid: (uid) => (typeof kernel.uinOfUid === 'function' ? kernel.uinOfUid(uid) : ''),
@@ -361,4 +393,4 @@ class ElementsDomain {
   }
 }
 
-module.exports = { ElementsDomain, toOb11Segments, normalizeMessage };
+module.exports = { ElementsDomain, toOb11Segments, normalizeMessage, normalizeMessageWithAtTargets };

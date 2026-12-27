@@ -24,6 +24,9 @@ class RequestsDomain {
     if (!this.ctx.state.buddyListenerReady) {
       try {
         session.getBuddyService().addKernelBuddyListener({
+          onBuddyListChange: categories => {
+            if (this.ctx.state.session === session && this.ctx.kernel.online) this.ctx.kernel.onBuddyListChange(categories);
+          },
           onBuddyReqChange: (data) => {
             if (this.ctx.state.session !== session || !this.ctx.kernel.online) return;
             void this.handleBuddyRequests(data).catch((error) => {
@@ -43,6 +46,9 @@ class RequestsDomain {
           onGroupListUpdate: (...args) => {
             if (this.ctx.state.session === session && this.ctx.kernel.online) this.ctx.kernel.captureGroupListUpdate(args);
           },
+          onMemberInfoChange: (groupCode, _source, members) => {
+            if (this.ctx.state.session === session && this.ctx.kernel.online) this.ctx.kernel.onMemberInfoChange(groupCode, members);
+          },
           onGroupNotifiesUpdated: (_doubt, notifications) => {
             if (this.ctx.state.session !== session || !this.ctx.kernel.online) return;
             void this.handleGroupNotifies(notifications).catch((error) => {
@@ -59,6 +65,8 @@ class RequestsDomain {
 
   /** 好友申请：信封是 { unreadNums, buddyReqs }，只报未读、未处理、非自己发起的那几条。 */
   async handleBuddyRequests(data) {
+    const generation = this.ctx.state.accountGeneration;
+    const session = this.ctx.state.session;
     // 【待实机验证】信封字段名：真机是 buddyReqs，RequestList/requestList 只作旧版兼容。
     const list = (data && (data.buddyReqs || data.RequestList || data.requestList)) || [];
     for (const item of Array.isArray(list) ? list : []) {
@@ -69,9 +77,11 @@ class RequestsDomain {
       if (item.isUnread === false) continue;
       const uid = String(item.friendUid);
       const uin = await this.ctx.kernel.resolveUin(uid);
+      if (generation !== this.ctx.state.accountGeneration || session !== this.ctx.state.session) return;
       const flag = 'friend|' + uid + '|' + (item.reqTime || '');
       if (this.ctx.state.friendRequests.has(flag)) continue;
       this.ctx.state.friendRequests.set(flag, { friendUid: uid, reqTime: String(item.reqTime || '') });
+      while (this.ctx.state.friendRequests.size > 1000) this.ctx.state.friendRequests.delete(this.ctx.state.friendRequests.keys().next().value);
       this.ctx.state.emit({
         type: 'request',
         request: {
@@ -90,6 +100,8 @@ class RequestsDomain {
 
   /** 群通知：按 GroupNotifyMsgType + status 判定 add / invite，其余类型直接忽略。 */
   async handleGroupNotifies(notifications) {
+    const generation = this.ctx.state.accountGeneration;
+    const session = this.ctx.state.session;
     const list = Array.isArray(notifications) ? notifications : [];
     for (const item of list) {
       if (!item || !item.seq) continue;
@@ -102,9 +114,11 @@ class RequestsDomain {
       const target = (subType === 'invite' ? item.user2 : item.user1) || {};
       const uid = String(target.uid || '');
       const uin = uid ? await this.ctx.kernel.resolveUin(uid) : '';
+      if (generation !== this.ctx.state.accountGeneration || session !== this.ctx.state.session) return;
       const flag = 'group|' + item.seq + '|' + item.type + '|' + ((item.group && item.group.groupCode) || '');
       if (this.ctx.state.groupNotices.has(flag)) continue;
       this.ctx.state.groupNotices.set(flag, item);
+      while (this.ctx.state.groupNotices.size > 1000) this.ctx.state.groupNotices.delete(this.ctx.state.groupNotices.keys().next().value);
       this.ctx.state.emit({
         type: 'request',
         request: {

@@ -1,22 +1,30 @@
 import { withTimeout } from './kernel/shared.cjs';
-import { normalizeMessage } from './kernel/elements.cjs';
+import { normalizeMessageWithAtTargets } from './kernel/elements.cjs';
 
 export function createEventStream(kernel, logger, note, capacity = 8192) {
   const ring = [];
   let cursor = 0;
   let eventChain = Promise.resolve();
-  const normalize = (native) => normalizeMessage(native, kernel, logger);
+  const normalize = (native) => normalizeMessageWithAtTargets(native, kernel, logger);
   async function noteEvents(native, account, generation) {
     const current = () => String(kernel.uin || '') === account && Number(kernel.state?.accountGeneration || 0) === generation;
     if (!current()) return;
     // The kernel pushes either a fully formed message or a notice.
     if (native.type === 'message') {
+      const notices = typeof kernel.noticesForMessage === 'function' ? kernel.noticesForMessage(native.native) : [];
+      for (const notice of notices) {
+        cursor++;
+        ring.push({ cursor, data: { ...notice, self_id: Number(kernel.uin) } });
+        if (ring.length > capacity) ring.shift();
+      }
+      if ((native.native.elements || []).length && native.native.elements.every(element => element.grayTipElement)) return;
       // @ 段要数字 QQ 号；先把群成员表预热好，否则新群第一条 @ 会退化成 uid。
       if (typeof kernel.warmGroup === 'function') {
         await withTimeout(Promise.resolve().then(() => kernel.warmGroup(native.native)), 250, 'event-member-warm').catch(() => {});
       }
       if (!current()) return;
-      const normalized = normalize(native.native);
+      const normalized = await normalize(native.native);
+      if (!current()) return;
       // 群号解析不到时不要产出 group_id=0 的坏事件（AstrBot 会拿它回发并失败）。
       if (normalized.post_type === 'message' && normalized.message_type === 'group' && !normalized.group_id) {
         logger.warn?.('[bridge] 丢弃缺少群号的群消息');

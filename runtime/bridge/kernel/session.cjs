@@ -121,6 +121,10 @@ class SessionDomain {
     state.friendRequests.clear();
     state.groupNotices.clear();
     state.noticeSeen.clear();
+    state.memberFacts.clear();
+    state.memberCacheVersions.clear();
+    state.friendSnapshot = null;
+    state.reactionFacts.clear();
     if (state.metaTimer) clearTimeout(state.metaTimer);
     state.metaTimer = null;
     state.probe.accountSwitches = (state.probe.accountSwitches || 0) + 1;
@@ -241,12 +245,12 @@ class SessionDomain {
             for (const message of messages) self.ctx.kernel.onNativeMessage(message);
           } else if (receiptActive()) self.ctx.kernel.observePendingSendUpdates(messages);
         },
-        onMsgRecall(chatType, peerUid, seq) {
-          if (active()) self.ctx.kernel.onMessageRecall(chatType, peerUid, seq);
-        },
         onMsgInfoListUpdate(messages) {
           if (active()) self.ctx.kernel.onMessageUpdated(messages);
           else if (receiptActive()) self.ctx.kernel.observePendingSendUpdates(messages);
+        },
+        onMsgRecall(chatType, peerUid, seq) {
+          if (active()) self.ctx.kernel.onMessageRecall(chatType, peerUid, seq);
         },
         onSendMsgError(messageId, peer, code, reason) {
           if (receiptActive()) self.ctx.kernel.onNativeSendError(messageId, peer, code, reason);

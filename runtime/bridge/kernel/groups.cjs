@@ -210,6 +210,7 @@ class GroupsDomain {
     return pending;
   }
   async loadMemberArray(groupId, generation) {
+    const cacheVersion = this.ctx.state.memberCacheVersions.get(String(groupId)) || 0;
     const cacheKey = String(groupId);
     const cached = this.ctx.state.memberListCache.get(cacheKey);
     if (cached && Date.now() - cached.at < 60_000) return cached.list;
@@ -242,7 +243,7 @@ class GroupsDomain {
       console.log('[bridge] getAllMemberList unknown shape', shape);
       throw new Error('群成员列表返回结构未知：' + shape);
     }
-    this.ctx.state.memberListCache.set(cacheKey, { at: Date.now(), list });
+    if ((this.ctx.state.memberCacheVersions.get(String(groupId)) || 0) === cacheVersion) this.ctx.state.memberListCache.set(cacheKey, { at: Date.now(), list });
     while (this.ctx.state.memberListCache.size > 32) {
       const oldest = this.ctx.state.memberListCache.keys().next();
       if (oldest.done) break;

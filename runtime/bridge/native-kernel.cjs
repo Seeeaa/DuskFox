@@ -1,4 +1,5 @@
 'use strict';
+const { InteractionsDomain } = require('./kernel/interactions.cjs');
 const { NoticesDomain } = require('./kernel/notices.cjs');
 const { HistoryDomain } = require('./kernel/history.cjs');
 const { ContactsDomain } = require('./kernel/contacts.cjs');
@@ -29,6 +30,7 @@ class NativeKernel {
     this.state.timing = new OutboundTiming();
     this.domains = {};
     const ctx = Object.freeze({ kernel: this, state: this.state, options });
+    this.domains.interactions = new InteractionsDomain(ctx);
     this.domains.notices = new NoticesDomain(ctx);
     this.domains.history = new HistoryDomain(ctx);
     this.domains.contacts = new ContactsDomain(ctx);
@@ -58,7 +60,30 @@ class NativeKernel {
     }
   }
 
+  onMessageUpdated(messages) {
+    for (const message of Array.isArray(messages) ? messages : []) {
+      this.domains.messages.observeSendUpdate(message);
+      const old = this.state.nativeMessages.get(String(message.msgId));
+      const current = { ...old, ...message };
+      if (!message.elements?.length && old?.elements) current.elements = old.elements;
+      this.domains.notices.observeReactions(current, true);
+      this.cacheMessage(current);
+    }
+  }
+  observeMessageReactions(message, report = false) { return this.domains.notices.observeReactions(message, report); }
+  noticesForMessage(...args) { return this.domains.notices.fromMessage(...args); }
+  onBuddyListChange(...args) { return this.domains.notices.buddiesChanged(...args); }
+  onMemberInfoChange(...args) { return this.domains.notices.membersChanged(...args); }
   onMessageRecall(...args) { return this.domains.notices.recall(...args); }
+  get interactionCapabilities() { return this.domains.interactions.capabilities; }
+  interact(input) {
+    const requestContext = input.requestContext || this.createSendContext();
+    return this.state.timing.run(this.outboundKey(input.scene, input.peerId), () => {
+      startSendContext(requestContext);
+      assertSendContext(this.state, requestContext);
+      return this.domains.interactions.perform({ ...input, requestContext });
+    }, { requestContext, state: this.state });
+  }
   get historySupported() { return this.domains.history.supported; }
   historyPage(input) { return this.domains.history.page(input); }
   get uin() { return this.state.uin; }
@@ -140,9 +165,6 @@ class NativeKernel {
   getForward(...args) { return this.domains.media.getForward(...args); }
   onRichMediaDownloadComplete(...args) { return this.domains.media.onRichMediaDownloadComplete(...args); }
   downloadRichMedia(...args) { return this.domains.media.downloadRichMedia(...args); }
-  onMessageUpdated(messages) {
-    for (const message of Array.isArray(messages) ? messages : []) this.domains.messages.observeSendUpdate(message);
-  }
   observePendingSendUpdates(messages) {
     for (const message of Array.isArray(messages) ? messages : []) this.domains.messages.observeSendUpdate(message);
   }

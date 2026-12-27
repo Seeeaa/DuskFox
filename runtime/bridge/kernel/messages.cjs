@@ -124,6 +124,7 @@ class MessagesDomain {
     this.ctx.state.lastMsgAt = Date.now();
     const elements = Array.isArray(message.elements) ? message.elements : [];
     const nativeId = String(message.msgId || '');
+    this.ctx.kernel.observeMessageReactions(message);
     this.cacheMessage(message);
     // 转发消息只带 resId（08 实测），先记下 resId 与所属消息/peer 的关系，
     // 否则 OneBot 用 resId 当 id 来查时会因为 getMessage(resId) 查不到而拿到空 peer。

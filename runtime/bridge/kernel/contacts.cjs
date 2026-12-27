@@ -1,6 +1,6 @@
 'use strict';
 /** Explicit domain instance. Shared data lives in ctx.state; cross-domain calls use ctx.kernel. */
-const { withTimeout, peerKey } = require('./shared.cjs');
+const { withTimeout, peerKey, normalizeNativeUin } = require('./shared.cjs');
 
 class ContactsDomain {
   constructor(ctx) {
@@ -20,7 +20,11 @@ class ContactsDomain {
     if (cached) return cached;
     const session = this.ctx.state.session;
     if (!session) return '';
+    const generation = this.ctx.state.accountGeneration;
+    const account = String(this.ctx.state.uin || '');
+    const owns = () => this.ctx.state.accountGeneration === generation && String(this.ctx.state.uin || '') === account;
     const attempt = async (run) => {
+      if (!owns()) return '';
       try {
         return String((await withTimeout(Promise.resolve(run()), 3000, 'resolveUin')) || '');
       } catch (error) {
@@ -28,7 +32,7 @@ class ContactsDomain {
       }
     };
     const asUin = (value) => {
-      const text = String(value ?? '');
+      const text = normalizeNativeUin(value);
       return /^\d{5,12}$/.test(text) ? text : '';
     };
     let uin = '';
@@ -52,6 +56,7 @@ class ContactsDomain {
         return map && typeof map.get === 'function' ? map.get(key) : '';
       }));
     }
+    if (!owns()) return '';
     const clean = asUin(uin);
     if (clean) {
       this.ctx.state.uinByUid.set(key, clean);

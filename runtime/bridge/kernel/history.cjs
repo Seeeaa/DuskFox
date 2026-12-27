@@ -1,5 +1,6 @@
 "use strict";
 const { withTimeout, messageList } = require('./shared.cjs');
+const { HistoryCursor } = require('./history-cursor.cjs');
 const { CODES, BridgeError } = require('./errors.cjs');
 
 function compareMessages(a, b) {
@@ -10,7 +11,7 @@ function compareMessages(a, b) {
 }
 
 class HistoryDomain {
-  constructor(ctx) { this.ctx = ctx; }
+  constructor(ctx) { this.ctx = ctx; this.cursors = new HistoryCursor(); }
   get supported() {
     const service = this.ctx.state.msgService;
     return typeof service?.getAioFirstViewLatestMsgs === 'function' && typeof service?.getMsgsIncludeSelf === 'function';
@@ -34,31 +35,50 @@ class HistoryDomain {
       peerUid: scene === 'group' ? peerId : await kernel.resolveUid(peerId), guildId: '' };
     check();
     if (!peer.peerUid) throw new BridgeError(CODES.NOT_FOUND, '无法解析历史会话');
-    const anchor = String(input.anchor || '');
-    const seq = String(input.anchorSeq || '');
+    const scope = { account, generation, scene, peerId, direction: input.direction };
+    if (input.cursor && (input.anchor || input.anchorSeq)) throw new BridgeError(CODES.BAD_REQUEST, 'cursor 不可与 anchor/seq 同时指定');
+    const continuation = input.cursor ? this.cursors.read(input.cursor, scope) : null;
+    const direction = continuation?.direction || input.direction || 'before';
+    if (!['before', 'after'].includes(direction)) throw new BridgeError(CODES.BAD_REQUEST, 'direction 必须为 before/after');
+    scope.direction = direction;
+    const anchor = String(continuation?.anchor || input.anchor || '').replace(/^0$/, '');
+    const seq = String(continuation?.anchorSeq || input.anchorSeq || '').replace(/^0$/, '');
+    if (direction === 'after' && !anchor && !seq) throw new BridgeError(CODES.BAD_REQUEST, '向后查询需要起点或 cursor');
     if (anchor && !/^\d+$/.test(anchor) || seq && !/^\d+$/.test(seq)) throw new BridgeError(CODES.BAD_REQUEST, '历史 anchor/seq 必须为原生十进制字符串');
     const service = state.msgService;
     let result;
     if (seq && !anchor) {
       if (typeof service.getMsgsBySeqAndCount !== 'function') throw new BridgeError(CODES.UNSUPPORTED, '原生序号历史接口不可用');
-      result = await withTimeout(service.getMsgsBySeqAndCount(peer, seq, limit + 2, true, false), 8000, 'history-by-seq');
-    } else if (anchor) result = await withTimeout(service.getMsgsIncludeSelf(peer, anchor, limit + 2, false), 8000, 'history-by-id');
+      result = await withTimeout(service.getMsgsBySeqAndCount(peer, seq, limit + 2, direction === 'before', false), 8000, 'history-by-seq');
+    } else if (anchor) result = await withTimeout(service.getMsgsIncludeSelf(peer, anchor, limit + 2, direction === 'after'), 8000, 'history-by-id');
     else result = await withTimeout(service.getAioFirstViewLatestMsgs(peer, limit + 1), 8000, 'history-latest');
     check();
     if (typeof result?.result === 'number' && result.result !== 0) throw new BridgeError(CODES.INTERNAL, '历史查询失败: ' + (result.errMsg || result.result));
+    const raw = messageList(result);
+    const boundary = anchor ? raw.find(item => String(item.msgId) === anchor) || state.nativeMessages.get(anchor) || state.metaByMsgId.get(anchor) : null;
+    const boundarySeq = seq || String(boundary?.msgSeq || '');
     const seen = new Set();
-    const items = messageList(result).filter(message => {
+    const items = raw.filter(message => {
       const id = String(message?.msgId || '');
       if (!id || seen.has(id)) return false;
       if (message.chatType !== undefined && Number(message.chatType) !== peer.chatType) return false;
       if (message.peerUid && String(message.peerUid) !== String(peer.peerUid)) return false;
       seen.add(id);
-      if (input.includeAnchor !== true && (anchor && id === anchor || seq && String(message.msgSeq) === seq)) return false;
+      if (anchor || seq) {
+        const useSeq = boundarySeq && boundarySeq !== '0' && /^\d+$/.test(String(message.msgSeq || '')) && String(message.msgSeq) !== '0';
+        const left = useSeq ? BigInt(message.msgSeq) : BigInt(id);
+        const right = useSeq ? BigInt(boundarySeq) : anchor ? BigInt(anchor) : BigInt(seq);
+        const include = !continuation && input.includeAnchor === true;
+        if (direction === 'before' ? include ? left > right : left >= right : include ? left < right : left <= right) return false;
+      }
       return true;
     }).sort(compareMessages);
-    const selected = items.slice(-limit);
+    const selected = direction === 'before' ? items.slice(-limit) : items.slice(0, limit);
     for (const message of selected) kernel.cacheMessage(message);
-    return { messages: selected, anchor: String(selected[0]?.msgId || ''), hasMore: items.length > limit };
+    const edge = direction === 'before' ? selected[0] : selected[selected.length - 1];
+    const hasMore = items.length > limit;
+    return { messages: selected, anchor: String(edge?.msgId || ''), hasMore,
+      nextCursor: hasMore && edge ? this.cursors.sign(scope, edge) : null };
   }
 }
 module.exports = { HistoryDomain, compareMessages };
