@@ -42,6 +42,8 @@ export class BridgeDriver implements AccountDriver {
       eventStream: { cursor: runtime.cursor, pollFailures: runtime.pollFailures, lost: runtime.eventLost, lastGap: runtime.eventLastGap },
     };
   }
+  setReaction(...args: Parameters<NonNullable<AccountDriver['setReaction']>>) { return this.#operations.setReaction(...args); }
+  poke(...args: Parameters<NonNullable<AccountDriver['poke']>>) { return this.#operations.poke(...args); }
   historyPage(query: import('./types.ts').HistoryQuery) { return this.#operations.historyPage(query); }
   readonly device: BridgeDevice;
   #statusTimer: ReturnType<typeof setInterval> | null = null;

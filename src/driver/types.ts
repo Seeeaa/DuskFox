@@ -48,6 +48,11 @@ export interface SendCompatibility {
 
 export interface Capabilities {
   readonly history: boolean;
+  readonly pokeReceive: boolean;
+  readonly pokePrivate: boolean;
+  readonly pokeGroup: boolean;
+  readonly reactionSend: boolean;
+  readonly reactionReceive: boolean;
   readonly send_contract?: SendContractCapabilities;
   readonly device?: DeviceCapabilities;
   readonly privateMessage: boolean;
@@ -158,6 +163,7 @@ export function deriveLegacyCapabilities(caps: Capabilities): void {
 export function capabilityMap(values: Partial<Capabilities>): Capabilities {
   const base: Capabilities = {
     history: false,
+    pokeReceive: false, pokePrivate: false, pokeGroup: false, reactionSend: false, reactionReceive: false,
     privateMessage: false,
     groupMessage: false,
     send: { ...NO_SEGMENTS },
@@ -303,15 +309,20 @@ export interface HistoryQuery {
   readonly anchorSeq?: string;
   readonly limit?: number;
   readonly includeAnchor?: boolean;
+  readonly direction?: 'before' | 'after';
+  readonly cursor?: string;
 }
 export interface HistoryPage {
   readonly messages: readonly InboundMessage[];
   readonly anchor: string;
   readonly hasMore: boolean;
+  readonly nextCursor?: string | null;
 }
 
 /** Contract every account backend implements. */
 export interface AccountDriver {
+  setReaction?(input: { scene: 'private' | 'group'; peerId: string; nativeId: string; emojiId: string; set: boolean; emojiType?: string }, request?: SendRequestContext): Promise<void>;
+  poke?(scene: 'private' | 'group', peerId: string, userId: string, request?: SendRequestContext): Promise<void>;
   historyPage?(query: HistoryQuery): Promise<HistoryPage>;
   diagnostics?(): DriverDiagnostics;
   sendCompatibility?(): SendCompatibility;

@@ -296,10 +296,12 @@ export class BridgeEvents {
       group_increase: 'group_increase',
       group_decrease: 'group_decrease',
       group_admin: 'group_admin',
+      group_card: 'group_card',
       group_ban: 'group_ban',
       group_upload: 'group_upload',
     };
-    const kind = map[noticeType];
+    const kind = noticeType === 'notify' && data.sub_type === 'poke' ? 'poke'
+      : ['group_msg_emoji_like', 'friend_msg_emoji_like'].includes(noticeType) ? 'reaction' : map[noticeType];
     if (!kind)
       return;
     this.state.context.emit({
