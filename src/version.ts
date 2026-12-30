@@ -1,2 +1,2 @@
 /** Application release version; transport contracts are versioned separately. */
-export const VERSION = '1.5.3';
+export const VERSION = '1.5.4';

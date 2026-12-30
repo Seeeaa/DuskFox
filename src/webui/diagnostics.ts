@@ -36,6 +36,8 @@ export async function collectDiagnostics(context: WebuiContext) {
   const connections = context.service.connections().map((connection, index) => ({
     index, kind: connection.kind, enabled: connection.enabled,
     status: connection.status, clients: connection.clients,
+    ...(connection.delivery ? { delivery: { queued: connection.delivery.queued, sent: connection.delivery.sent,
+      failed: connection.delivery.failed, dropped: connection.delivery.dropped, inFlight: connection.delivery.inFlight } } : {}),
   }));
   const recentErrors = context.logger.query({ level: 'warn', limit: 30 }).map(record => {
     const component = COMPONENTS.find(name => record.module === name || record.module.startsWith(name + ':')) ?? 'other';
