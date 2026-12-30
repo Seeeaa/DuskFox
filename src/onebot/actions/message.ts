@@ -5,7 +5,7 @@ import { ActionError, RETCODE } from '../types.ts';
 import { formatMessage, parseMessage, toCqString } from '../segments.ts';
 import type { OutboundMessage, Scene, Segment } from '../../core/model.ts';
 import { mediaReference, parseMediaReference, type MediaKind } from '../media.ts';
-import { messageIdentityFields, prepareMessageSegments, messageTimestamp, shapeMessage } from '../message-fields.ts';
+import { shapeMessage } from '../message-fields.ts';
 import { driverErrorCode, DRIVER_CODES } from '../../driver/errors.ts';
 
 interface SendParams {

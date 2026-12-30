@@ -91,20 +91,38 @@ export function buildMessageEvent(message: InboundMessage, ctx: EventContext): O
 
 /** Notice event, or a lifecycle meta event for session transitions. */
 export function buildNoticeEvent(notice: AccountNotice, ctx: EventContext): Ob11EventBase | null {
-  const noticeEvent = (extra: Record<string, unknown>) => base(ctx, 'notice', extra, messageTimestamp(notice.time, Math.floor(Date.now() / 1000)));
+  const identity = Object.fromEntries(['user_uid', 'operator_uid', 'target_uid', 'native_seq'].flatMap(key => {
+    const value = notice.detail?.[key];
+    return typeof value === 'string' && value ? [[key, value]] : [];
+  }));
+  const noticeEvent = (extra: Record<string, unknown>) => base(ctx, 'notice', { ...identity, ...extra }, messageTimestamp(notice.time, Math.floor(Date.now() / 1000)));
   const rawId = String(notice.detail?.message_id || '');
   const recalledId = rawId && rawId !== '0' ? ctx.messageIds.register(rawId, notice.scene, notice.peer.id) : 0;
   const groupId = Number(notice.peer.id) || 0;
   const userId = Number(notice.user.id) || 0;
   switch (notice.kind) {
+    case 'reaction':
+      return noticeEvent({ notice_type: notice.scene === 'group' ? 'group_msg_emoji_like' : 'friend_msg_emoji_like',
+        ...(notice.scene === 'group' ? { group_id: groupId } : {}), user_id: userId,
+        message_id: recalledId, message_seq: String(notice.detail?.native_seq || ''),
+        likes: Array.isArray(notice.detail?.likes) ? notice.detail.likes : [], is_add: notice.detail?.is_add === true });
+    case 'poke':
+      return noticeEvent({ notice_type: 'notify', sub_type: 'poke', user_id: userId,
+        target_id: Number(notice.detail?.target_id) || 0,
+        ...(notice.scene === 'group' ? { group_id: groupId } : {}) });
+    case 'friend_add':
+      return noticeEvent({ notice_type: 'friend_add', user_id: userId });
+    case 'group_card':
+      return noticeEvent({ notice_type: 'group_card', group_id: groupId, user_id: userId,
+        card_new: String(notice.detail?.card_new ?? ''), card_old: String(notice.detail?.card_old ?? '') });
     case 'friend_recall':
-      return noticeEvent( {
+      return noticeEvent({
         notice_type: 'friend_recall',
         user_id: userId,
         message_id: recalledId,
       });
     case 'group_recall':
-      return noticeEvent( {
+      return noticeEvent({
         notice_type: 'group_recall',
         group_id: groupId,
         user_id: userId,
@@ -112,7 +130,7 @@ export function buildNoticeEvent(notice: AccountNotice, ctx: EventContext): Ob11
         message_id: recalledId,
       });
     case 'group_increase':
-      return noticeEvent( {
+      return noticeEvent({
         notice_type: 'group_increase',
         sub_type: String(notice.detail?.sub_type ?? 'approve'),
         group_id: groupId,
@@ -120,7 +138,7 @@ export function buildNoticeEvent(notice: AccountNotice, ctx: EventContext): Ob11
         user_id: userId,
       });
     case 'group_decrease':
-      return noticeEvent( {
+      return noticeEvent({
         notice_type: 'group_decrease',
         sub_type: String(notice.detail?.sub_type ?? 'leave'),
         group_id: groupId,
@@ -128,14 +146,14 @@ export function buildNoticeEvent(notice: AccountNotice, ctx: EventContext): Ob11
         user_id: userId,
       });
     case 'group_admin':
-      return noticeEvent( {
+      return noticeEvent({
         notice_type: 'group_admin',
         sub_type: String(notice.detail?.sub_type ?? 'set'),
         group_id: groupId,
         user_id: userId,
       });
     case 'group_ban':
-      return noticeEvent( {
+      return noticeEvent({
         notice_type: 'group_ban',
         sub_type: String(notice.detail?.sub_type ?? 'ban'),
         group_id: groupId,
@@ -144,7 +162,7 @@ export function buildNoticeEvent(notice: AccountNotice, ctx: EventContext): Ob11
         duration: Number(notice.detail?.duration ?? 0),
       });
     case 'group_upload':
-      return noticeEvent( {
+      return noticeEvent({
         notice_type: 'group_upload',
         group_id: groupId,
         user_id: userId,
@@ -172,14 +190,14 @@ export function buildRequestEvent(request: AccountRequest, ctx: EventContext): O
   const uid = request.user.uid ?? '';
   const identity = { user_id: userId, ...(userId === 0 && uid ? { uid } : {}) };
   if (request.kind === 'friend') {
-    return requestEvent( {
+    return requestEvent({
       request_type: 'friend',
       ...identity,
       comment: request.comment,
       flag: request.flag,
     });
   }
-  return requestEvent( {
+  return requestEvent({
     request_type: 'group',
     sub_type: String(request.detail?.sub_type ?? 'add'),
     group_id: Number(request.peer.id) || 0,

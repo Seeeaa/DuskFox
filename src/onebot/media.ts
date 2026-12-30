@@ -240,51 +240,51 @@ export class MediaAccess {
       const lease = await this.#files.acquire(mediaReference(ref.nativeId, ref.kind, ref.selector, ref.account), () => this.read(ref));
       const media = lease.media;
       try {
-      if (generation !== this.#generation || ref.account !== this.#account) throw new DriverError(DRIVER_CODES.ACCOUNT_SWITCHED, '媒体请求所属账号已变化');
-      const handle = await fs.open(media.path, 'r');
-      const magic = Buffer.alloc(12);
-      try { await handle.read(magic, 0, 12, 0); } finally { await handle.close(); }
-      const bytes = magic;
-      const ext = media.name.split('.').pop()?.toLowerCase() || '';
-      // Preserve the original filename, while describing actual image bytes correctly.
-      const imageMime = bytes.subarray(0, 6).toString('ascii').match(/^GIF8[79]a$/) ? 'image/gif'
-        : bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? 'image/png'
-        : bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 ? 'image/jpeg'
-        : bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP' ? 'image/webp' : '';
-      const headers: Record<string, string | number> = {
-        'content-type': imageMime || MIME[ext] || 'application/octet-stream',
-        'content-disposition': "inline; filename*=UTF-8''" + encodeURIComponent(media.name || ref.kind),
-        'accept-ranges': 'bytes',
-        'cache-control': 'private, max-age=3600',
-        etag: media.etag,
-      };
-      let start = 0;
-      let end = media.size - 1;
-      let status = 200;
-      if (request.headers['if-none-match']?.split(',').map(value => value.trim()).includes(media.etag) && !request.headers.range) {
-        response.writeHead(304, headers); response.end(); return true;
-      }
-      const useRange = request.headers.range && (!request.headers['if-range'] || request.headers['if-range'] === media.etag);
-      if (useRange) {
-        const range = request.headers.range!.match(/^bytes=(\d*)-(\d*)$/);
-        if (!range || (!range[1] && !range[2])) { fail(416, '无效的 Range'); return true; }
-        if (!range[1]) start = Math.max(0, media.size - Number(range[2]));
-        else {
-          start = Number(range[1]);
-          if (range[2]) end = Math.min(end, Number(range[2]));
+        if (generation !== this.#generation || ref.account !== this.#account) throw new DriverError(DRIVER_CODES.ACCOUNT_SWITCHED, '媒体请求所属账号已变化');
+        const handle = await fs.open(media.path, 'r');
+        const magic = Buffer.alloc(12);
+        try { await handle.read(magic, 0, 12, 0); } finally { await handle.close(); }
+        const bytes = magic;
+        const ext = media.name.split('.').pop()?.toLowerCase() || '';
+        // Preserve the original filename, while describing actual image bytes correctly.
+        const imageMime = bytes.subarray(0, 6).toString('ascii').match(/^GIF8[79]a$/) ? 'image/gif'
+          : bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? 'image/png'
+          : bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 ? 'image/jpeg'
+          : bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP' ? 'image/webp' : '';
+        const headers: Record<string, string | number> = {
+          'content-type': imageMime || MIME[ext] || 'application/octet-stream',
+          'content-disposition': "inline; filename*=UTF-8''" + encodeURIComponent(media.name || ref.kind),
+          'accept-ranges': 'bytes',
+          'cache-control': 'private, max-age=3600',
+          etag: media.etag,
+        };
+        let start = 0;
+        let end = media.size - 1;
+        let status = 200;
+        if (request.headers['if-none-match']?.split(',').map(value => value.trim()).includes(media.etag) && !request.headers.range) {
+          response.writeHead(304, headers); response.end(); return true;
         }
-        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= media.size) {
-          response.writeHead(416, { 'content-range': 'bytes */' + media.size });
-          response.end();
-          return true;
+        const useRange = request.headers.range && (!request.headers['if-range'] || request.headers['if-range'] === media.etag);
+        if (useRange) {
+          const range = request.headers.range!.match(/^bytes=(\d*)-(\d*)$/);
+          if (!range || (!range[1] && !range[2])) { response.setHeader('content-range', 'bytes */' + media.size); fail(416, '无效的 Range'); return true; }
+          if (!range[1]) start = Math.max(0, media.size - Number(range[2]));
+          else {
+            start = Number(range[1]);
+            if (range[2]) end = Math.min(end, Number(range[2]));
+          }
+          if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= media.size) {
+            response.writeHead(416, { 'content-range': 'bytes */' + media.size });
+            response.end();
+            return true;
+          }
+          status = 206;
+          headers['content-range'] = 'bytes ' + start + '-' + end + '/' + media.size;
         }
-        status = 206;
-        headers['content-range'] = 'bytes ' + start + '-' + end + '/' + media.size;
-      }
-      headers['content-length'] = end - start + 1;
-      response.writeHead(status, headers);
-      if (request.method === 'HEAD') response.end();
-      else await pipeline(createReadStream(media.path, { start, end }), response);
+        headers['content-length'] = end - start + 1;
+        response.writeHead(status, headers);
+        if (request.method === 'HEAD') response.end();
+        else await pipeline(createReadStream(media.path, { start, end }), response);
       } finally { lease.release(); }
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
