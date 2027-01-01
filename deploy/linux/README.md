@@ -1,4 +1,4 @@
-# Linux Docker 部署与升级（1.5.0）
+# Linux Docker 部署与升级（1.6.0）
 
 ## 前提与固定版本
 

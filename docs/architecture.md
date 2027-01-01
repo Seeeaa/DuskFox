@@ -101,3 +101,11 @@ QQ 容器拥有官方客户端、原生 bridge 与 profile；Fox 容器拥有协
 HistoryDomain 拥有原生历史查询，bridge 只解析参数/归属并转换事件形状，driver 只转换内部消息；OneBot 负责短 ID 与协议字段。历史查询不得调用实时 push/统计。成员查询归 GroupsDomain 缓存及进行中请求所有，事件链只做有限等待。
 
 HTTP 上报队列归每个 NetworkAdapter，包含账号、连接代次和固定字节。停止/重配必须取消旧代；重试不得跨账号。MediaAccess 的缓存只拥有 Fox 自己的临时媒体副本，不取得 QQ 文件生命周期所有权；活动响应持有引用再清理。
+
+## 互动与分页归属
+
+InteractionsDomain 只编排原生 poke/reaction，沿用 NativeKernel 门面和 OutboundTiming，不再造互动调度器。最小 poke wire 编码只服务这一条原生 SSO 命令，不承担登录、hook、包截获或其他协议域。路由共享同一 outboundContext，客户端账号头仍是前置条件，不是切号指令。
+
+NoticesDomain 拥有回调事实、有限快照与转换；原生灰条进入既有 event-stream，OneBot 适配负责消息 ID 与字段。动作返回不作为通知来源。收到聚合状态时只报告可确定的变化，缺操作者保留未知。
+
+分页令牌归 HistoryDomain，账号/peer/方向/边界在一个签名载荷中。Fox 原样传递令牌；OneBot 短 ID 只在协议入口解析，native seq、实时事件 cursor、历史 cursor 不互换。媒体仍走已有 locator/签名 URL，不在分页或节点展开时预下载。
