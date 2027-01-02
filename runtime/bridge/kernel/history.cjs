@@ -50,8 +50,11 @@ class HistoryDomain {
     if (seq && !anchor) {
       if (typeof service.getMsgsBySeqAndCount !== 'function') throw new BridgeError(CODES.UNSUPPORTED, '原生序号历史接口不可用');
       result = await withTimeout(service.getMsgsBySeqAndCount(peer, seq, limit + 2, direction === 'before', false), 8000, 'history-by-seq');
-    } else if (anchor) result = await withTimeout(service.getMsgsIncludeSelf(peer, anchor, limit + 2, direction === 'after'), 8000, 'history-by-id');
-    else result = await withTimeout(service.getAioFirstViewLatestMsgs(peer, limit + 1), 8000, 'history-latest');
+    } else if (anchor) {
+      // queryOrder=true reads older messages; output is sorted separately below.
+      const queryOlder = direction === 'before';
+      result = await withTimeout(service.getMsgsIncludeSelf(peer, anchor, limit + 2, queryOlder), 8000, 'history-by-id');
+    } else result = await withTimeout(service.getAioFirstViewLatestMsgs(peer, limit + 1), 8000, 'history-latest');
     check();
     if (typeof result?.result === 'number' && result.result !== 0) throw new BridgeError(CODES.INTERNAL, '历史查询失败: ' + (result.errMsg || result.result));
     const raw = messageList(result);

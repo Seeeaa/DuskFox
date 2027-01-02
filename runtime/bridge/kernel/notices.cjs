@@ -57,14 +57,18 @@ class NoticesDomain {
     this.ctx.state.memberListCache.delete(String(group));
     this.ctx.state.memberWarmAt.delete(String(group));
   }
-  membersChanged(groupCode, members) {
+  membersChanged(groupCode, members, source) {
     if (!(members instanceof Map)) return;
     const group = String(groupCode);
     const state = this.ctx.state;
+    // LOCAL is a cache snapshot, not a change notification or remote baseline.
+    if (source === 0) {
+      for (const item of members.values()) this.ctx.kernel.cacheMember(group + ':' + String(item.uin || ''), item);
+      return;
+    }
     for (const [uid, item] of members) {
       const key = group + ':' + uid;
-      const cached = state.memberListCache.get(group)?.list.find(value => String(value.uid) === String(uid));
-      const previous = state.memberFacts.get(key) || cached;
+      const previous = state.memberFacts.get(key);
       if (previous && [2, 3, 4].includes(Number(previous.role)) && [2, 3, 4].includes(Number(item.role)) && [3, 4].includes(Number(previous.role)) !== [3, 4].includes(Number(item.role))) {
         const user = this.identity(item.uin || uid);
         this.emit({ post_type: 'notice', notice_type: 'group_admin', group_id: Number(group),

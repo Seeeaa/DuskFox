@@ -222,6 +222,8 @@ export class Application implements WebuiContext {
       caps.mediaFile ? '文件' : '',
     ].filter(Boolean);
     const media = mediaKinds.length;
+    const stateOf = (...flags: boolean[]): CapabilityRow['state'] =>
+      flags.every(Boolean) ? 'yes' : flags.some(Boolean) ? 'partial' : 'no';
     const transport = (kind: keyof typeof this.config.network, label: string, detail: string): CapabilityRow => ({
       key: kind,
       label,
@@ -256,6 +258,21 @@ export class Application implements WebuiContext {
           ? `可取回字节：${downloadKinds.join(' / ')}（路径属于 QQ 运行时所在环境，跨容器时用 get_record 取字节）`
           : '没有可下载的媒体类型',
         state: downloadKinds.length > 0 ? 'yes' : 'no',
+      },
+      {
+        key: 'history', label: '历史消息',
+        detail: 'get_group_msg_history / get_friend_msg_history',
+        state: caps.history ? 'yes' : 'no',
+      },
+      {
+        key: 'poke', label: '戳一戳',
+        detail: `私聊发送：${caps.pokePrivate ? '支持' : '不支持'} · 群聊发送：${caps.pokeGroup ? '支持' : '不支持'} · 接收：${caps.pokeReceive ? '支持' : '不支持'}`,
+        state: stateOf(caps.pokePrivate, caps.pokeGroup, caps.pokeReceive),
+      },
+      {
+        key: 'reaction', label: '表情回应',
+        detail: `添加 / 移除：${caps.reactionSend ? '支持' : '不支持'} · 接收：${caps.reactionReceive ? '支持' : '不支持'}`,
+        state: stateOf(caps.reactionSend, caps.reactionReceive),
       },
       transport('http-server', 'HTTP API', 'HTTP 服务端'),
       transport('ws-client', '反向 WS', 'WS 客户端'),

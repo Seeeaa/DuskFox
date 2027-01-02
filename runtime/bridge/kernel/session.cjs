@@ -232,6 +232,8 @@ class SessionDomain {
         this.ctx.kernel.attachRequestListeners(session);
         return;
       }
+      // A new native binding starts a new notification baseline, including same-account rebinds.
+      this.ctx.state.memberFacts.clear();
       const self = this;
       const binding = { session, service: candidate, id: undefined,
         account: String(this.ctx.state.uin), generation: this.ctx.state.accountGeneration };

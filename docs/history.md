@@ -40,3 +40,7 @@ Fox 沿用按 endpoint/账号保存的原子游标。首次安装或新实例只
 cursor 和 message_id/message_seq 互斥。cursor 是原生历史领域签发的 HMAC 令牌，绑定账号、真实换号代次、会话、方向和上一页边界，15 分钟有效。更换群、账号或方向会拒绝；bridge 重启后旧令牌失效，重新从显式历史起点查询。它不作为实时事件 cursor，也不进入 ID 注册表；不另建历史数据库。
 
 bridge 参数名仍为 scene/peer_id/anchor/anchor_seq，新增 cursor/direction；只有 OneBot 适配边界进行短 ID 转换。错误统一为 BRIDGE_BAD_REQUEST（HISTORY_CURSOR_INVALID 等明确原因），旧消息原生查询失败继续保留原错误。没有自动重放为机器人指令。
+
+## 1.6.1 翻页修正
+
+原生 getMsgsIncludeSelf 的 queryOrder 为 true 时向更旧消息查询，为 false 时向更新消息查询；消息输出的旧到新排序在本项目内另行完成。1.6.0 把查询方向和输出顺序混为一谈，导致起点页只取得反方向数据，随后被正确的排他边界过滤为空。现已修正该参数，保留 limit+lookahead、原生起点、游标作用域和排他去重规则；不改返回结构，不用缓存拼假页。

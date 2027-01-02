@@ -46,8 +46,8 @@ class RequestsDomain {
           onGroupListUpdate: (...args) => {
             if (this.ctx.state.session === session && this.ctx.kernel.online) this.ctx.kernel.captureGroupListUpdate(args);
           },
-          onMemberInfoChange: (groupCode, _source, members) => {
-            if (this.ctx.state.session === session && this.ctx.kernel.online) this.ctx.kernel.onMemberInfoChange(groupCode, members);
+          onMemberInfoChange: (groupCode, source, members) => {
+            if (this.ctx.state.session === session && this.ctx.kernel.online) this.ctx.kernel.onMemberInfoChange(groupCode, members, source);
           },
           onGroupNotifiesUpdated: (_doubt, notifications) => {
             if (this.ctx.state.session !== session || !this.ctx.kernel.online) return;

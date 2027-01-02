@@ -3,7 +3,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/linux/Dockerfile.qq
-    image: ${DUSKFOX_QQ_IMAGE:-duskfox-qq:3.2.32-52194-bridge-1.6.0}
+    image: ${DUSKFOX_QQ_IMAGE:-duskfox-qq:3.2.32-52194-bridge-1.6.1}
     restart: unless-stopped
     init: true
     shm_size: 256m
@@ -35,7 +35,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/linux/Dockerfile.fox
-    image: ${DUSKFOX_FOX_IMAGE:-duskfox-app:1.6.0}
+    image: ${DUSKFOX_FOX_IMAGE:-duskfox-app:1.6.1}
     restart: unless-stopped
     init: true
     mem_limit: 320m
